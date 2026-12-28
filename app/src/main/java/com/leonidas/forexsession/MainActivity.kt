@@ -5,6 +5,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import java.io.File
 import android.os.Bundle
 import android.graphics.Canvas
 import android.graphics.Color
@@ -748,6 +753,130 @@ class MainActivity : Activity() {
     private var resultFilter = "TOUS"
     private var assetFilter = ""
     private val createCsv = 4
+    private val pickPhoto = 5
+    private var pendingPhoto = ""
+    private var photoButton: Button? = null
+    private var photoTarget = -1L
+
+    private fun photoFile(name: String) = File(File(filesDir, "photos"), name)
+
+    /** Copie réduite de l'image choisie dans l'application ; renvoie son nom. */
+    private fun savePhoto(uri: Uri): String {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        } ?: throw IOException()
+        val name = "photo-${System.currentTimeMillis()}.jpg"
+        photoFile(name).parentFile?.mkdirs()
+        photoFile(name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+        return name
+    }
+
+    private fun choosePhoto(tradeId: Long) {
+        photoTarget = tradeId
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("image/*")
+        awaitingResult = true
+        startActivityForResult(intent, pickPhoto)
+    }
+
+    private fun showPhoto(parent: LinearLayout, name: String) {
+        val file = photoFile(name)
+        if (name.isBlank() || !file.exists()) return
+        val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+        val bitmap = BitmapFactory.decodeFile(file.path, options) ?: return
+        val view = ImageView(this).apply {
+            setImageBitmap(bitmap)
+            adjustViewBounds = true
+            contentDescription = "Photo du trade"
+            setOnClickListener {
+                val full = ImageView(this@MainActivity).apply {
+                    setImageBitmap(BitmapFactory.decodeFile(file.path))
+                    adjustViewBounds = true
+                }
+                AlertDialog.Builder(this@MainActivity).setView(full).setPositiveButton("FERMER", null).show()
+            }
+        }
+        parent.addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    private fun findTrade(id: Long): JSONObject? =
+        (0 until trades.length()).mapNotNull { trades.optJSONObject(it) }
+            .firstOrNull { it.optLong("id") == id }
+
+    private fun signedResult(choice: String, amount: Double): Double = when (choice) {
+        "PERTE" -> -abs(amount)
+        "NEUTRE" -> 0.0
+        else -> abs(amount)
+    }
+
+    private fun resultSpinner(parent: LinearLayout): Spinner {
+        cardText(parent, "RÉSULTAT DU TRADE", 12f, cyan)
+        val spinner = Spinner(this)
+        spinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf("CHOISIR…", "GAIN", "PERTE", "NEUTRE")
+        )
+        parent.addView(spinner)
+        return spinner
+    }
+
+    private fun editResult(trade: JSONObject) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(panel)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+        }
+        val choice = resultSpinner(box)
+        val amount = input(box, "MONTANT (sans signe)", abs(trade.optDouble("pnl", 0.0)).toString(), true)
+        AlertDialog.Builder(this)
+            .setTitle("Corriger le résultat")
+            .setView(box)
+            .setNegativeButton("ANNULER", null)
+            .setPositiveButton("ENREGISTRER") { _, _ ->
+                val value = amount.text.toString().replace(',', '.').toDoubleOrNull()
+                val selected = choice.selectedItem.toString()
+                if (value == null || selected == "CHOISIR…") {
+                    message("Non modifié", "Choisis Gain, Perte ou Neutre et saisis le montant.")
+                } else {
+                    trade.put("pnl", signedResult(selected, value))
+                    saveTrades()
+                    showJournal()
+                }
+            }
+            .show()
+    }
+
+    private fun showGlossary() {
+        refresh("Lexique")
+        listOf(
+            "BUY / SELL" to "BUY : tu achètes, tu gagnes si le prix monte. SELL : tu vends, tu gagnes si le prix baisse.",
+            "Lot" to "Taille de la position. Plus le lot est grand, plus chaque mouvement du prix fait gagner ou perdre.",
+            "Stop Loss (SL)" to "Prix de sortie prévu pour limiter la perte.",
+            "Take Profit (TP)" to "Prix de sortie prévu pour encaisser le gain.",
+            "P&L" to "Profit and Loss : le gain ou la perte. Le P&L net est la somme de tous les résultats.",
+            "Win rate" to "Part des trades gagnants. 6 gagnants sur 10 = 60 %. Un win rate élevé ne suffit pas si les pertes sont grosses.",
+            "RR (Risk/Reward)" to "Gain visé comparé au risque. Risquer 10 pour viser 20 = RR 1 : 2. RR prévu : d'après SL et TP. RR réalisé : gain moyen divisé par perte moyenne.",
+            "R et multiple R" to "R est le montant risqué. Risque 10 et gain 25 = +2,5 R. Une perte entière au stop = -1 R.",
+            "Profit factor" to "Total des gains divisé par total des pertes. Au-dessus de 1, le compte gagne ; en dessous, il perd.",
+            "Drawdown" to "Recul depuis le plus haut solde. Passer de 1000 à 900 = drawdown de 10 %.",
+            "Équité (solde)" to "Ici : capital initial plus les résultats des trades enregistrés. Les positions encore ouvertes ne sont pas comptées.",
+            "Expectancy (P&L moyen / trade)" to "Ce que rapporte ou coûte un trade en moyenne.",
+            "MAE" to "Maximum Adverse Excursion : le pire recul contre toi pendant le trade.",
+            "MFE" to "Maximum Favorable Excursion : le meilleur gain atteint pendant le trade.",
+            "Session" to "Période de marché : Sydney, Tokyo, Londres, New York.",
+            "Biais (NOBODY)" to "Direction favorisée par l'analyse : BUY, SELL ou WAIT (attendre). Ce n'est pas une garantie."
+        ).forEach { (term, meaning) ->
+            val c = card()
+            cardTitle(c, term, 14f)
+            cardText(c, meaning, 13f, white)
+        }
+    }
 
     private fun percentOfCapital(value: Double): String =
         if (initialCapital > 0) String.format(Locale.US, "%+.2f %%", value / initialCapital * 100) else "—"
@@ -809,6 +938,7 @@ class MainActivity : Activity() {
     private fun day(date: String) = if (date.length == 10) "${date.substring(8)}/${date.substring(5, 7)}" else ""
 
     private fun showDashboard() {
+        makeButton(content, "COMPRENDRE LES TERMES") { showGlossary() }
         val selector = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("7 J", "30 J", "MOIS", "TOUT").forEach { name ->
             val b = Button(this).apply {
@@ -1253,7 +1383,8 @@ class MainActivity : Activity() {
         val lot = input(c, "TAILLE DU LOT", "", true)
         val risk = input(c, "RISQUE EN %", "1", true)
         val exit = input(c, "PRIX DE SORTIE (facultatif)", "", true)
-        val pnl = input(c, "RÉSULTAT P&L", "0", true)
+        val outcome = resultSpinner(c)
+        val pnl = input(c, "MONTANT DU GAIN OU DE LA PERTE (sans signe)", "", true)
         val mae = input(c, "MAE", "0", true)
         val mfe = input(c, "MFE", "0", true)
         val strategy = input(c, "STRATÉGIE", "")
@@ -1263,8 +1394,26 @@ class MainActivity : Activity() {
         val error = input(c, "ERREUR ÉVENTUELLE", "")
         val notes = input(c, "NOTES", "")
 
+        pendingPhoto = ""
+        photoButton = null
+        val photo = Button(this).apply {
+            text = "AJOUTER UNE PHOTO"
+            setTextColor(white)
+            setBackgroundColor(panelLight)
+            setOnClickListener { choosePhoto(-1L) }
+        }
+        photoButton = photo
+        c.addView(photo, LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(8) })
+
         makeButton(c, "ENREGISTRER LE TRADE") {
-            val pnlValue = pnl.text.toString().toDoubleOrNull()
+            val choice = outcome.selectedItem.toString()
+            if (choice == "CHOISIR…") {
+                message("Résultat manquant", "Choisis Gain, Perte ou Neutre.")
+                return@makeButton
+            }
+            val typed = if (choice == "NEUTRE") 0.0
+                else pnl.text.toString().replace(',', '.').toDoubleOrNull()
+            val pnlValue = typed?.let { signedResult(choice, it) }
             val entryValue = entry.text.toString().toDoubleOrNull()
             val stopValue = stop.text.toString().toDoubleOrNull()
             val targetValue = target.text.toString().toDoubleOrNull()
@@ -1329,6 +1478,7 @@ class MainActivity : Activity() {
                 put("plan", plan.text.toString())
                 put("error", error.text.toString())
                 put("notes", notes.text.toString())
+                put("photo", pendingPhoto)
                 put("created", System.currentTimeMillis())
             }
 
@@ -1453,6 +1603,10 @@ class MainActivity : Activity() {
                     }
                     .show()
             }
+
+            showPhoto(tradeCard, obj.optString("photo"))
+            makeButton(tradeCard, "AJOUTER / CHANGER LA PHOTO") { choosePhoto(obj.optLong("id")) }
+            makeButton(tradeCard, "CORRIGER LE RÉSULTAT") { editResult(obj) }
 
             makeButton(tradeCard, "VOIR DANS LE CALENDRIER") {
                 showDayDetails(obj.optString("date"))
@@ -1627,6 +1781,7 @@ class MainActivity : Activity() {
         makeButton(c, "CALCULATEUR DE LOTS") { showLotCalculator() }
         makeButton(c, "ANALYSES NOBODY") { showNobody() }
         makeButton(c, "ASSISTANT DE TRADING") { showAssistant() }
+        makeButton(c, "LEXIQUE DES TERMES") { showGlossary() }
         makeButton(c, "CODE PIN") { showPinSettings() }
         makeButton(c, "SAUVEGARDE ET RESTAURATION") { showBackup() }
         makeButton(c, "STATISTIQUES") { showStats() }
@@ -2032,6 +2187,18 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         if (resultCode != RESULT_OK) return
         try {
+            if (requestCode == pickPhoto) {
+                val name = savePhoto(uri)
+                if (photoTarget < 0) {
+                    pendingPhoto = name
+                    photoButton?.text = "PHOTO AJOUTÉE ✓ (changer)"
+                } else {
+                    findTrade(photoTarget)?.put("photo", name)
+                    saveTrades()
+                    showJournal()
+                }
+                return
+            }
             if (requestCode == createCsv) {
                 val columns = listOf("date", "time", "asset", "direction", "entry", "stop", "target",
                     "exit", "lot", "risk", "pnl", "strategy", "session", "emotion", "plan", "error",
@@ -2064,6 +2231,14 @@ class MainActivity : Activity() {
                         .put("initial_capital", initialCapital)
                         .put("target_amount", targetAmount)
                         .put("daily_risk_limit", dailyRiskLimit))
+                val photos = JSONObject()
+                for (i in 0 until trades.length()) {
+                    val name = trades.optJSONObject(i)?.optString("photo") ?: continue
+                    if (name.isNotBlank() && photoFile(name).exists()) {
+                        photos.put(name, Base64.encodeToString(photoFile(name).readBytes(), Base64.NO_WRAP))
+                    }
+                }
+                backup.put("photos", photos)
                 val output = contentResolver.openOutputStream(uri) ?: throw IOException()
                 output.use { it.write(backup.toString().toByteArray(Charsets.UTF_8)) }
                 message("Sauvegarde", "Fichier enregistré.")
@@ -2093,6 +2268,14 @@ class MainActivity : Activity() {
             if (ids.add(t.optLong("id"))) {
                 trades.put(t)
                 added++
+            }
+        }
+        val photos = backup.optJSONObject("photos")
+        photos?.keys()?.forEach { name ->
+            // Seuls les noms créés par l'application sont acceptés.
+            if (Regex("photo-\\d+\\.jpg").matches(name) && !photoFile(name).exists()) {
+                photoFile(name).parentFile?.mkdirs()
+                photoFile(name).writeBytes(Base64.decode(photos.optString(name), Base64.NO_WRAP))
             }
         }
         val saved = backup.optJSONArray("analyses") ?: JSONArray()
