@@ -8,6 +8,8 @@
     <application
         android:allowBackup="true"
         android:label="LEONIDAS V2"
+        android:icon="@mipmap/ic_leonidas"
+        android:roundIcon="@mipmap/ic_leonidas"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:supportsRtl="true">
 
