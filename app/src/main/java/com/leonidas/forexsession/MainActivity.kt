@@ -721,53 +721,7 @@ class MainActivity : Activity() {
                 "${it.optString("biais")} ${Nobody.stars(it)}", biasColor(it.optString("biais")))
         }
 
-        val c = card()
-        cardTitle(c, "NEXUS // PERFORMANCE DASHBOARD", 14f)
-
-        line(c, "Capital initial", money(initialCapital), gold)
-        line(
-            c,
-            "Solde actuel",
-            money(currentBalance()),
-            if (currentBalance() >= initialCapital) green else red
-        )
-        line(
-            c,
-            "P&L net total",
-            money(totalPnl()),
-            if (totalPnl() >= 0) green else red
-        )
-        line(c, "Nombre de trades", trades.length().toString())
-        line(c, "Taux de réussite", "%.1f %%".format(winRate()), cyan)
-        line(c, "Profit factor", factorText(orderedTrades()), purple)
-        line(c, "Drawdown maximum", "%.2f %%".format(maxDrawdown()), red)
-
-        val progress = if (targetAmount > 0) {
-            ((totalPnl() / targetAmount) * 100.0).coerceIn(0.0, 100.0)
-        } else 0.0
-
-        line(c, "Objectif financier", money(targetAmount))
-        line(c, "Progression de l'objectif", "%.4f %%".format(progress), gold)
-
-        val chartCard = card()
-        cardTitle(chartCard, "COURBE D'ÉQUITÉ", 14f)
-        cardText(chartCard, "Évolution du capital après chaque trade", 11f)
-        chartCard.addView(
-            EquityChartView(this),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(190)
-            )
-        )
-
-        val stats = card()
-        cardTitle(stats, "INDICATEURS DE PERFORMANCE", 14f)
-        line(stats, "Trades gagnants", winCount().toString(), green)
-        line(stats, "Trades perdants", lossCount().toString(), red)
-        line(stats, "Gain moyen", money(averageWin()), green)
-        line(stats, "Perte moyenne", money(averageLoss()), red)
-        line(stats, "MAE moyen", money(averageField("mae")), muted)
-        line(stats, "MFE moyen", money(averageField("mfe")), muted)
+        showDashboard()
 
         val sessions = card()
         cardTitle(sessions, "HORLOGE DES SESSIONS FOREX", 14f)
@@ -790,94 +744,120 @@ class MainActivity : Activity() {
         makeButton(quick, "MES STATISTIQUES") { showStats() }
     }
 
-    private inner class EquityChartView(context: Context) : View(context) {
+    private var period = "TOUT"
 
-        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = cyan
-            strokeWidth = dp(2).toFloat()
-            style = Paint.Style.STROKE
+    private fun periodStart(): String {
+        val cal = newMadagascarCalendar()
+        when (period) {
+            "7 J" -> cal.add(Calendar.DAY_OF_MONTH, -6)
+            "30 J" -> cal.add(Calendar.DAY_OF_MONTH, -29)
+            "MOIS" -> cal.set(Calendar.DAY_OF_MONTH, 1)
+            else -> return ""
         }
+        return formatDate(cal)
+    }
 
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(45, 30, 205, 230)
-            style = Paint.Style.FILL
-        }
+    private fun perf(from: String = periodStart()) = Perf(orderedTrades(), initialCapital, from)
 
-        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(43, 58, 78)
-            strokeWidth = dp(1).toFloat()
-        }
+    private fun number(value: Double?, pattern: String = "%.2f"): String =
+        if (value == null) "—" else String.format(Locale.US, pattern, value)
 
-        private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = gold
-            style = Paint.Style.FILL
-        }
+    private fun signed(value: Double?): String =
+        if (value == null) "—" else (if (value > 0) "+" else "") + money(value)
 
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
+    private fun tone(value: Double?): Int =
+        if (value == null || value == 0.0) white else if (value > 0) green else red
 
-            val left = dp(12).toFloat()
-            val right = width - dp(12).toFloat()
-            val top = dp(12).toFloat()
-            val bottom = height - dp(18).toFloat()
-
-            if (right <= left || bottom <= top) return
-
-            for (i in 0..4) {
-                val y = top + (bottom - top) * i / 4f
-                canvas.drawLine(left, y, right, y, gridPaint)
-            }
-
-            val values = mutableListOf<Double>()
-            var balance = initialCapital
-            values.add(balance)
-
-            for (trade in orderedTrades()) {
-                balance += trade.optDouble("pnl", 0.0)
-                values.add(balance)
-            }
-
-            if (values.size < 2) {
-                val y = (top + bottom) / 2f
-                canvas.drawLine(left, y, right, y, linePaint)
-                return
-            }
-
-            var minValue = values.minOrNull() ?: 0.0
-            var maxValue = values.maxOrNull() ?: 1.0
-
-            if (minValue == maxValue) {
-                minValue -= 1.0
-                maxValue += 1.0
-            }
-
-            val range = maxValue - minValue
-            val path = Path()
-            val fill = Path()
-
-            values.forEachIndexed { index, value ->
-                val x = left + (right - left) * index / (values.size - 1).toFloat()
-                val y = bottom - ((value - minValue) / range).toFloat() *
-                    (bottom - top)
-
-                if (index == 0) {
-                    path.moveTo(x, y)
-                    fill.moveTo(x, bottom)
-                    fill.lineTo(x, y)
-                } else {
-                    path.lineTo(x, y)
-                    fill.lineTo(x, y)
+    private fun kpiRow(vararg items: Triple<String, String, Int>) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        items.forEachIndexed { index, item ->
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(panel)
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), Color.rgb(35, 65, 90))
                 }
-
-                canvas.drawCircle(x, y, dp(3).toFloat(), pointPaint)
             }
-
-            fill.lineTo(right, bottom)
-            fill.close()
-
-            canvas.drawPath(fill, fillPaint)
-            canvas.drawPath(path, linePaint)
+            cardText(box, item.first, 11f)
+            cardText(box, item.second, 17f, item.third, true)
+            row.addView(box, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                if (index > 0) leftMargin = dp(8)
+            })
         }
+        content.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    private fun chartCard(title: String, chart: View, height: Int = 180) {
+        val box = card()
+        cardTitle(box, title, 13f)
+        box.addView(chart, LinearLayout.LayoutParams(-1, dp(height)))
+    }
+
+    private fun day(date: String) = if (date.length == 10) "${date.substring(8)}/${date.substring(5, 7)}" else ""
+
+    private fun showDashboard() {
+        val selector = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("7 J", "30 J", "MOIS", "TOUT").forEach { name ->
+            val b = Button(this).apply {
+                text = name
+                textSize = 12f
+                setTextColor(if (name == period) navy else white)
+                setBackgroundColor(if (name == period) gold else panelLight)
+                setOnClickListener {
+                    period = name
+                    showHome()
+                }
+            }
+            selector.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        content.addView(selector, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+        val p = perf()
+        if (initialCapital <= 0) {
+            addText("Saisis ton capital initial (Menu, Paramètres) pour le drawdown en %.", 12f, orange)
+        }
+        if (p.count in 1..29) addText("Échantillon insuffisant : ${p.count} trade(s) sur 30.", 11f, orange)
+
+        kpiRow(Triple("P&L NET", signed(p.net), tone(p.net)),
+            Triple("TRADES", p.count.toString(), white))
+        kpiRow(Triple("GAIN MOYEN", signed(p.averageWin), green),
+            Triple("PERTE MOYENNE", signed(p.averageLoss), red))
+        kpiRow(Triple("PROFIT FACTOR", number(p.profitFactor), purple),
+            Triple("P&L MOYEN / TRADE", signed(p.average), tone(p.average)))
+        kpiRow(Triple("RR RÉALISÉ", number(p.realisedRr, "1 : %.2f"), cyan),
+            Triple("RR PRÉVU", number(p.plannedRr, "1 : %.2f"), cyan))
+        kpiRow(Triple("R MOYEN", number(p.averageR, "%+.2f R"), tone(p.averageR)),
+            Triple("SOLDE", money(p.equity.last()), gold))
+        kpiRow(Triple("DRAWDOWN MAX", "${money(p.maxDrawdown)}\n${number(p.maxDrawdownPercent, "%.2f %%")}", red),
+            Triple("DRAWDOWN ACTUEL", money(p.currentDrawdown), if (p.currentDrawdown > 0) orange else white))
+
+        val ring = card()
+        cardTitle(ring, "WIN RATE", 13f)
+        ring.addView(DonutView(this, p.winCount, p.lossCount, p.evenCount),
+            LinearLayout.LayoutParams(-1, dp(160)))
+        cardText(ring, "${p.winCount} gagnant(s) • ${p.lossCount} perdant(s) • ${p.evenCount} neutre(s)", 12f)
+
+        val first = day(p.days.firstOrNull()?.first ?: "")
+        val last = day(p.days.lastOrNull()?.first ?: "")
+        chartCard("P&L CUMULÉ PAR JOUR",
+            LineChartView(this, p.days.runningFold(0.0) { sum, d -> sum + d.second }, cyan, first, last))
+        chartCard("COURBE D'ÉQUITÉ", LineChartView(this, p.equity, gold, first, last))
+        chartCard("DRAWDOWN", LineChartView(this, p.drawdown, red, first, last), 150)
+        chartCard("PROFITS / PERTES PAR MOIS",
+            BarChartView(this, p.months.takeLast(6).map { "${it.first.substring(5)}/${it.first.substring(2, 4)}" to it.second }))
+
+        val more = card()
+        cardTitle(more, "RÉGULARITÉ", 13f)
+        val best = p.days.maxByOrNull { it.second }
+        val worst = p.days.minByOrNull { it.second }
+        line(more, "Meilleur jour", if (best == null) "—" else "${day(best.first)}  ${signed(best.second)}", tone(best?.second))
+        line(more, "Pire jour", if (worst == null) "—" else "${day(worst.first)}  ${signed(worst.second)}", tone(worst?.second))
+        line(more, "Série de gains la plus longue", p.bestWinStreak.toString(), green)
+        line(more, "Série de pertes la plus longue", p.bestLossStreak.toString(), red)
+        val progress = if (targetAmount > 0) (totalPnl() / targetAmount * 100).coerceIn(0.0, 100.0) else 0.0
+        line(more, "Objectif ${money(targetAmount)}", "%.4f %%".format(progress), gold)
     }
 
     private fun clockTime(zone: String): String {
@@ -980,6 +960,23 @@ class MainActivity : Activity() {
             money(monthPnl),
             if (monthPnl > 0) green else if (monthPnl < 0) red else muted
         )
+
+        val monthStats = Perf(monthTrades.sortedBy { it.optString("date") }, 0.0, "")
+        line(topCard, "Win rate du mois", number(monthStats.winRate, "%.1f %%"), cyan)
+        val bestDay = monthStats.days.maxByOrNull { it.second }
+        val worstDay = monthStats.days.minByOrNull { it.second }
+        line(topCard, "Meilleur jour", signed(bestDay?.second), tone(bestDay?.second))
+        line(topCard, "Pire jour", signed(worstDay?.second), tone(worstDay?.second))
+
+        val weeksCard = card()
+        cardTitle(weeksCard, "RÉSUMÉ HEBDOMADAIRE", 14f)
+        monthTrades.groupBy { parseDate(it.optString("date")).get(Calendar.WEEK_OF_YEAR) }
+            .entries.sortedBy { e -> e.value.minOf { it.optString("date") } }
+            .forEach { (week, list) ->
+                val total = list.sumOf { it.optDouble("pnl", 0.0) }
+                line(weeksCard, "Semaine $week • ${list.size} trade(s)", signed(total), tone(total))
+            }
+        if (monthTrades.isEmpty()) cardText(weeksCard, "Aucun trade ce mois.")
 
         val calendarCard = card()
         cardTitle(calendarCard, "RÉSULTATS PAR JOUR", 14f)
