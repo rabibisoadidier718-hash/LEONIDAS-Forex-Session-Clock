@@ -9,16 +9,21 @@ import android.graphics.RectF
 import android.view.View
 import java.util.Locale
 
-private val grid = Color.rgb(43, 58, 78)
-private val label = Color.rgb(155, 170, 190)
+private val grid = Color.argb(70, 120, 140, 165)
+private val label = Color.rgb(115, 130, 150)
 
 private fun View.unit(value: Int) = value * resources.displayMetrics.density
 
 private fun short(v: Double) = String.format(Locale.US, "%,.0f", v)
 
 /** Cercle du taux de réussite : gagnants, perdants, neutres. */
-class DonutView(context: Context, private val wins: Int, private val losses: Int, private val even: Int) :
-    View(context) {
+class DonutView(
+    context: Context,
+    private val wins: Int,
+    private val losses: Int,
+    private val even: Int,
+    private val textColor: Int
+) : View(context) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -49,7 +54,7 @@ class DonutView(context: Context, private val wins: Int, private val losses: Int
         }
         paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.CENTER
-        paint.color = Color.WHITE
+        paint.color = textColor
         paint.textSize = unit(24)
         val rate = if (total > 0) String.format(Locale.US, "%.1f %%", wins * 100.0 / total) else "—"
         canvas.drawText(rate, width / 2f, size / 2 + unit(4), paint)

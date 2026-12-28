@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import java.io.File
+import android.os.Build
 import android.os.Bundle
 import android.graphics.Canvas
 import android.graphics.Color
@@ -38,16 +39,43 @@ import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
 
-    private val navy = Color.rgb(5, 9, 20)
-    private val panel = Color.rgb(15, 24, 42)
-    private val panelLight = Color.rgb(25, 39, 61)
-    private val gold = Color.rgb(230, 180, 75)
-    private val cyan = Color.rgb(30, 205, 230)
-    private val white = Color.WHITE
-    private val green = Color.rgb(50, 210, 140)
-    private val red = Color.rgb(245, 85, 100)
-    private val purple = Color.rgb(175, 125, 255)
-    private val muted = Color.rgb(155, 170, 190)
+    // Couleurs du thème sombre, remplacées par applyTheme() en thème clair.
+    private var navy = Color.rgb(5, 9, 20)
+    private var panel = Color.rgb(15, 24, 42)
+    private var panelLight = Color.rgb(25, 39, 61)
+    private var navBar = Color.rgb(10, 18, 32)
+    private var border = Color.rgb(35, 65, 90)
+    private var gold = Color.rgb(230, 180, 75)
+    private var cyan = Color.rgb(30, 205, 230)
+    private var white = Color.WHITE
+    private var green = Color.rgb(50, 210, 140)
+    private var red = Color.rgb(245, 85, 100)
+    private var purple = Color.rgb(175, 125, 255)
+    private var muted = Color.rgb(155, 170, 190)
+    private val onAccent = Color.rgb(5, 9, 20)
+    private var lightTheme = false
+
+    /** « white » désigne la couleur du texte principal : sombre en thème clair. */
+    private fun applyTheme() {
+        lightTheme = prefs.getString("theme", "dark") == "light"
+        setTheme(
+            if (lightTheme) android.R.style.Theme_Material_Light_NoActionBar
+            else android.R.style.Theme_Material_NoActionBar
+        )
+        if (!lightTheme) return
+        navy = Color.rgb(244, 246, 250)
+        panel = Color.WHITE
+        panelLight = Color.rgb(231, 236, 244)
+        navBar = Color.WHITE
+        border = Color.rgb(208, 216, 228)
+        gold = Color.rgb(156, 108, 0)
+        cyan = Color.rgb(0, 112, 140)
+        white = Color.rgb(18, 26, 40)
+        green = Color.rgb(0, 130, 80)
+        red = Color.rgb(196, 40, 60)
+        purple = Color.rgb(110, 60, 200)
+        muted = Color.rgb(88, 100, 118)
+    }
 
     private val madagascarTimeZone =
         TimeZone.getTimeZone("Indian/Antananarivo")
@@ -127,13 +155,21 @@ class MainActivity : Activity() {
         (value * resources.displayMetrics.density).roundToInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        prefs = getSharedPreferences("LEONIDAS_DATA", MODE_PRIVATE)
+        applyTheme()
         super.onCreate(savedInstanceState)
 
         window.statusBarColor = navy
         window.navigationBarColor = navy
-        window.decorView.systemUiVisibility = 0
+        window.decorView.systemUiVisibility = when {
+            !lightTheme -> 0
+            Build.VERSION.SDK_INT >= 26 ->
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            else -> View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        }
+        // Avant Android 8, les icônes de la barre du bas restent blanches.
+        if (lightTheme && Build.VERSION.SDK_INT < 26) window.navigationBarColor = Color.BLACK
 
-        prefs = getSharedPreferences("LEONIDAS_DATA", MODE_PRIVATE)
 
         store = TradeStore(this, prefs)
         loadSettings()
@@ -313,7 +349,7 @@ class MainActivity : Activity() {
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.rgb(10, 18, 32))
+            setBackgroundColor(navBar)
             setPadding(dp(5), dp(5), dp(5), dp(5))
         }
 
@@ -416,7 +452,7 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply {
                 setColor(panel)
                 cornerRadius = dp(15).toFloat()
-                setStroke(dp(1), Color.rgb(35, 65, 90))
+                setStroke(dp(1), border)
             }
         }
 
@@ -492,7 +528,7 @@ class MainActivity : Activity() {
             text = label
             textSize = 13f
             isAllCaps = false
-            setTextColor(navy)
+            setTextColor(if (color == gold && !lightTheme) onAccent else Color.WHITE)
             setBackgroundColor(color)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { action() }
@@ -917,7 +953,7 @@ class MainActivity : Activity() {
                 background = GradientDrawable().apply {
                     setColor(panel)
                     cornerRadius = dp(14).toFloat()
-                    setStroke(dp(1), Color.rgb(35, 65, 90))
+                    setStroke(dp(1), border)
                 }
             }
             cardText(box, item.first, 11f)
@@ -944,7 +980,7 @@ class MainActivity : Activity() {
             val b = Button(this).apply {
                 text = name
                 textSize = 12f
-                setTextColor(if (name == period) navy else white)
+                setTextColor(if (name == period) Color.WHITE else white)
                 setBackgroundColor(if (name == period) gold else panelLight)
                 setOnClickListener {
                     period = name
@@ -976,7 +1012,7 @@ class MainActivity : Activity() {
 
         val ring = card()
         cardTitle(ring, "WIN RATE", 13f)
-        ring.addView(DonutView(this, p.winCount, p.lossCount, p.evenCount),
+        ring.addView(DonutView(this, p.winCount, p.lossCount, p.evenCount, white),
             LinearLayout.LayoutParams(-1, dp(160)))
         cardText(ring, "${p.winCount} gagnant(s) • ${p.lossCount} perdant(s) • ${p.evenCount} neutre(s)", 12f)
 
@@ -1223,7 +1259,7 @@ class MainActivity : Activity() {
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(
                         when {
-                            !sameMonth -> Color.rgb(85, 96, 112)
+                            !sameMonth -> if (lightTheme) Color.rgb(160, 170, 185) else Color.rgb(85, 96, 112)
                             dayPnl > 0 -> green
                             dayPnl < 0 -> red
                             else -> white
@@ -1233,8 +1269,8 @@ class MainActivity : Activity() {
                     background = GradientDrawable().apply {
                         setColor(
                             when {
-                                dayPnl > 0 -> Color.rgb(13, 48, 43)
-                                dayPnl < 0 -> Color.rgb(55, 25, 37)
+                                dayPnl > 0 -> if (lightTheme) Color.rgb(218, 244, 232) else Color.rgb(13, 48, 43)
+                                dayPnl < 0 -> if (lightTheme) Color.rgb(252, 225, 229) else Color.rgb(55, 25, 37)
                                 else -> panelLight
                             }
                         )
@@ -1244,7 +1280,7 @@ class MainActivity : Activity() {
                             when {
                                 isSelected -> cyan
                                 isToday -> gold
-                                else -> Color.rgb(42, 58, 78)
+                                else -> border
                             }
                         )
                     }
@@ -1334,7 +1370,27 @@ class MainActivity : Activity() {
             cardText(c, "⚠ Limite de perte journalière atteinte : arrête de trader.", 13f, orange, true)
         }
 
-        val asset = input(c, "ACTIF / PAIRE", "XAUUSD")
+        cardText(c, "PAIRE (devises majeures et or)", 12f, cyan)
+        val pairs = listOf("XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "USDCAD", "NZDUSD")
+        val pairSpinner = Spinner(this)
+        pairSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, pairs + "AUTRE…"
+        )
+        c.addView(pairSpinner)
+        val asset = input(c, "AUTRE ACTIF", pairs[0])
+        val assetLabel = c.getChildAt(c.indexOfChild(asset) - 1)
+        assetLabel.visibility = View.GONE
+        asset.visibility = View.GONE
+        pairSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val other = position == pairs.size
+                assetLabel.visibility = if (other) View.VISIBLE else View.GONE
+                asset.visibility = if (other) View.VISIBLE else View.GONE
+                if (!other) asset.setText(pairs[position])
+                else if (asset.text.toString() in pairs) asset.setText("")
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
 
         val direction = Spinner(this)
         direction.adapter = ArrayAdapter(
@@ -1525,7 +1581,7 @@ class MainActivity : Activity() {
             val b = Button(this).apply {
                 text = name
                 textSize = 10f
-                setTextColor(if (name == resultFilter) navy else white)
+                setTextColor(if (name == resultFilter) Color.WHITE else white)
                 setBackgroundColor(if (name == resultFilter) gold else panelLight)
                 setOnClickListener {
                     resultFilter = name
@@ -1782,6 +1838,10 @@ class MainActivity : Activity() {
         makeButton(c, "ANALYSES NOBODY") { showNobody() }
         makeButton(c, "ASSISTANT DE TRADING") { showAssistant() }
         makeButton(c, "LEXIQUE DES TERMES") { showGlossary() }
+        makeButton(c, if (lightTheme) "PASSER AU THÈME SOMBRE" else "PASSER AU THÈME CLAIR") {
+            prefs.edit().putString("theme", if (lightTheme) "dark" else "light").commit()
+            recreate()
+        }
         makeButton(c, "CODE PIN") { showPinSettings() }
         makeButton(c, "SAUVEGARDE ET RESTAURATION") { showBackup() }
         makeButton(c, "STATISTIQUES") { showStats() }
