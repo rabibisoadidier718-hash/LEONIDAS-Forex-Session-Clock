@@ -4,6 +4,7 @@ package com.leonidas.forexsession
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,7 +16,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -54,10 +58,22 @@ class MainActivity : Activity() {
     private var currency = "USD"
     private var initialCapital = 0.0
     private var dailyRiskLimit = 3.0
-    private var maxTradesPerDay = 5
+    private var maxTradesPerDay = 4
     private var targetAmount = 1000000.0
 
     private var selectedTradeDate = today()
+    private var analyses = JSONArray()
+    private lateinit var store: TradeStore
+    private var newsWindow = 30
+    private var locked = false
+    private var awaitingResult = false
+    private var failedPins = 0
+    private var blockedUntil = 0L
+    private val navButtons = mutableMapOf<String, Button>()
+    private val orange = Color.rgb(255, 160, 50)
+    private val pickAnalyses = 1
+    private val createBackup = 2
+    private val openBackup = 3
 
     private fun today(): String {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -114,13 +130,114 @@ class MainActivity : Activity() {
 
         prefs = getSharedPreferences("LEONIDAS_DATA", MODE_PRIVATE)
 
+        store = TradeStore(this, prefs)
         loadSettings()
         loadTrades()
+        loadAnalyses()
         buildApplication()
         showHome()
+        if (Pin.isSet(prefs)) showLock()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (Pin.isSet(prefs) && !awaitingResult && !isChangingConfigurations) locked = true
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (locked) showLock()
+    }
+
+    private fun pinField(hintText: String) = EditText(this).apply {
+        hint = hintText
+        setTextColor(white)
+        setHintTextColor(muted)
+        setBackgroundColor(panelLight)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+    }
+
+    private fun showLock() {
+        locked = true
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(navy)
+            setPadding(dp(32), dp(32), dp(32), dp(32))
+        }
+        cardText(box, "LEONIDAS SPARTAN GOLD", 20f, gold, true).gravity = Gravity.CENTER
+        val field = pinField("Code PIN")
+        box.addView(field, LinearLayout.LayoutParams(-1, -2))
+        makeButton(box, "DÉVERROUILLER") {
+            if (System.currentTimeMillis() < blockedUntil) {
+                message("Patiente", "Trop d'essais. Réessaie dans quelques secondes.")
+            } else if (Pin.check(prefs, field.text.toString())) {
+                failedPins = 0
+                locked = false
+                setContentView(root)
+            } else {
+                field.setText("")
+                if (++failedPins >= 5) {
+                    failedPins = 0
+                    blockedUntil = System.currentTimeMillis() + 30_000
+                }
+                message("Code incorrect", "Réessaie.")
+            }
+        }
+        setContentView(box)
+    }
+
+    private fun showPinSettings() {
+        refresh("Code PIN")
+        val c = card()
+        cardTitle(c, "CODE PIN", 15f)
+        cardText(c, "4 à 8 chiffres. En cas d'oubli, il n'existe pas de récupération : exporte une sauvegarde d'abord.")
+        val current = pinField("Code actuel")
+        if (Pin.isSet(prefs)) c.addView(current)
+        val first = pinField("Nouveau code")
+        val second = pinField("Confirmer le nouveau code")
+        c.addView(first)
+        c.addView(second)
+        fun allowed() = !Pin.isSet(prefs) || Pin.check(prefs, current.text.toString())
+        makeButton(c, "ENREGISTRER LE CODE") {
+            val pin = first.text.toString()
+            if (!allowed() || !Regex("\\d{4,8}").matches(pin) || pin != second.text.toString()) {
+                message("Code refusé", "Vérifie le code actuel, la longueur et la confirmation.")
+            } else {
+                Pin.set(prefs, pin)
+                showMenu()
+                message("Code PIN", "Code activé.")
+            }
+        }
+        if (Pin.isSet(prefs)) {
+            makeButton(c, "DÉSACTIVER LE CODE", red) {
+                if (allowed()) {
+                    Pin.clear(prefs)
+                    showMenu()
+                } else {
+                    message("Code refusé", "Code actuel incorrect.")
+                }
+            }
+        }
+    }
+
+    private fun showAssistant() {
+        refresh("Assistant")
+        val report = Assistant.report(orderedTrades(), dailyRiskLimit)
+        if (report.isEmpty()) addText("Pas encore de trades à analyser.", 13f, muted)
+        if (trades.length() in 1..29) {
+            addText("Échantillon insuffisant (moins de 30 trades) : constats à confirmer.", 12f, orange)
+        }
+        report.forEach { (title, lines) ->
+            val c = card()
+            cardTitle(c, title.uppercase(Locale.FRENCH), 14f)
+            lines.forEach { cardText(c, it, 13f, white) }
+        }
     }
 
     private fun loadSettings() {
+        newsWindow = prefs.getInt("news_window", 30)
         firstName = prefs.getString("first_name", "TRADER") ?: "TRADER"
         currency = prefs.getString("currency", "USD") ?: "USD"
 
@@ -130,8 +247,8 @@ class MainActivity : Activity() {
         dailyRiskLimit = prefs.getString("daily_risk_limit", "3")
             ?.toDoubleOrNull() ?: 3.0
 
-        maxTradesPerDay = prefs.getString("max_trades_per_day", "5")
-            ?.toIntOrNull() ?: 5
+        maxTradesPerDay = (prefs.getString("max_trades_per_day", "4")
+            ?.toIntOrNull() ?: 4).coerceIn(1, 4)
 
         targetAmount = prefs.getString("target_amount", "1000000")
             ?.toDoubleOrNull() ?: 1000000.0
@@ -149,15 +266,11 @@ class MainActivity : Activity() {
     }
 
     private fun loadTrades() {
-        trades = try {
-            JSONArray(prefs.getString("trades", "[]") ?: "[]")
-        } catch (_: Exception) {
-            JSONArray()
-        }
+        trades = store.load()
     }
 
     private fun saveTrades() {
-        prefs.edit().putString("trades", trades.toString()).apply()
+        store.save(trades)
     }
 
     private fun buildApplication() {
@@ -223,6 +336,7 @@ class MainActivity : Activity() {
                 setOnClickListener { navigate(page) }
             }
 
+            navButtons[page] = b
             nav.addView(
                 b,
                 LinearLayout.LayoutParams(0, dp(72), 1f)
@@ -253,6 +367,7 @@ class MainActivity : Activity() {
 
     private fun refresh(title: String) {
         currentPage = title
+        navButtons.forEach { (page, b) -> b.setTextColor(if (page == title) cyan else white) }
         content.removeAllViews()
         header(title)
     }
@@ -309,6 +424,28 @@ class MainActivity : Activity() {
         return c
     }
 
+    private fun cardTitle(parent: LinearLayout, value: String, size: Float) {
+        cardText(parent, value, size, cyan, true)
+    }
+
+    private fun cardText(
+        parent: LinearLayout,
+        value: String,
+        size: Float = 12f,
+        color: Int = muted,
+        bold: Boolean = false
+    ): TextView {
+        val t = TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(3), 0, dp(6))
+        }
+        parent.addView(t)
+        return t
+    }
+
     private fun line(
         parent: LinearLayout,
         label: String,
@@ -343,6 +480,7 @@ class MainActivity : Activity() {
     private fun makeButton(
         parent: LinearLayout,
         label: String,
+        color: Int = gold,
         action: () -> Unit
     ) {
         val b = Button(this).apply {
@@ -350,7 +488,7 @@ class MainActivity : Activity() {
             textSize = 13f
             isAllCaps = false
             setTextColor(navy)
-            setBackgroundColor(gold)
+            setBackgroundColor(color)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { action() }
         }
@@ -412,6 +550,35 @@ class MainActivity : Activity() {
     }
 
     private fun currentBalance(): Double = initialCapital + totalPnl()
+
+    private fun orderedTrades(): List<JSONObject> =
+        (0 until trades.length()).mapNotNull { trades.optJSONObject(it) }
+            .sortedWith(compareBy<JSONObject> { it.optString("date") }
+                .thenBy { it.optString("time") }
+                .thenBy { it.optLong("created") })
+
+    private fun factorText(list: List<JSONObject>): String {
+        val pnls = list.map { it.optDouble("pnl", 0.0) }
+        val loss = -pnls.filter { it < 0 }.sum()
+        return if (loss > 0) String.format(Locale.US, "%.2f", pnls.filter { it > 0 }.sum() / loss) else "—"
+    }
+
+    private fun rText(list: List<JSONObject>): String {
+        val r = list.filter { it.optDouble("riskMoney", 0.0) > 0 }
+            .map { it.optDouble("pnl", 0.0) / it.optDouble("riskMoney", 0.0) }
+        return if (r.isEmpty()) "—" else String.format(Locale.US, "%+.2f R (%d)", r.average(), r.size)
+    }
+
+    private fun dailyLossLimit(date: String): Double {
+        val startBalance = initialCapital +
+            orderedTrades().filter { it.optString("date") < date }.sumOf { it.optDouble("pnl", 0.0) }
+        return max(0.0, startBalance * dailyRiskLimit / 100.0)
+    }
+
+    private fun dailyLossReached(date: String): Boolean {
+        val limit = dailyLossLimit(date)
+        return limit > 0 && -dailyPnlOnDate(date) >= limit
+    }
 
     private fun tradesOnDate(date: String): List<JSONObject> {
         val result = mutableListOf<JSONObject>()
@@ -485,8 +652,8 @@ class MainActivity : Activity() {
         var peak = initialCapital
         var worst = 0.0
 
-        for (i in 0 until trades.length()) {
-            balance += trades.optJSONObject(i)?.optDouble("pnl", 0.0) ?: 0.0
+        for (trade in orderedTrades()) {
+            balance += trade.optDouble("pnl", 0.0)
             peak = max(peak, balance)
 
             if (peak > 0) {
@@ -532,8 +699,30 @@ class MainActivity : Activity() {
         addText("HEURE LOCALE : ${clockTime("Indian/Antananarivo")}", 12f, gold, true)
         addSpace(8)
 
+        val todayCard = card()
+        cardTitle(todayCard, "AUJOURD'HUI", 14f)
+        line(todayCard, "Trades restants",
+            "${max(0, maxTradesPerDay - tradesOnDate(today()).size)} / $maxTradesPerDay", gold)
+        val limit = dailyLossLimit(today())
+        if (limit > 0) {
+            line(todayCard, "Perte journalière restante",
+                money(max(0.0, limit + minOf(0.0, dailyPnlOnDate(today())))),
+                if (dailyLossReached(today())) orange else white)
+        }
+        val now = System.currentTimeMillis()
+        val assets = (0 until analyses.length())
+            .mapNotNull { analyses.optJSONObject(it) }
+            .map { Nobody.symbol(it.optString("actif")) }
+            .distinct()
+        val valid = assets.mapNotNull { Nobody.find(analyses, it, now) }
+        if (valid.isEmpty()) cardText(todayCard, "Aucune analyse NOBODY valide.")
+        valid.forEach {
+            line(todayCard, "NOBODY ${it.optString("actif")}",
+                "${it.optString("biais")} ${Nobody.stars(it)}", biasColor(it.optString("biais")))
+        }
+
         val c = card()
-        addText("NEXUS // PERFORMANCE DASHBOARD", 14f, cyan, true)
+        cardTitle(c, "NEXUS // PERFORMANCE DASHBOARD", 14f)
 
         line(c, "Capital initial", money(initialCapital), gold)
         line(
@@ -550,7 +739,7 @@ class MainActivity : Activity() {
         )
         line(c, "Nombre de trades", trades.length().toString())
         line(c, "Taux de réussite", "%.1f %%".format(winRate()), cyan)
-        line(c, "Profit factor", "%.2f".format(profitFactor()), purple)
+        line(c, "Profit factor", factorText(orderedTrades()), purple)
         line(c, "Drawdown maximum", "%.2f %%".format(maxDrawdown()), red)
 
         val progress = if (targetAmount > 0) {
@@ -561,8 +750,8 @@ class MainActivity : Activity() {
         line(c, "Progression de l'objectif", "%.4f %%".format(progress), gold)
 
         val chartCard = card()
-        addText("COURBE D'ÉQUITÉ", 14f, cyan, true)
-        addText("Évolution du capital après chaque trade", 11f, muted)
+        cardTitle(chartCard, "COURBE D'ÉQUITÉ", 14f)
+        cardText(chartCard, "Évolution du capital après chaque trade", 11f)
         chartCard.addView(
             EquityChartView(this),
             LinearLayout.LayoutParams(
@@ -572,7 +761,7 @@ class MainActivity : Activity() {
         )
 
         val stats = card()
-        addText("INDICATEURS DE PERFORMANCE", 14f, cyan, true)
+        cardTitle(stats, "INDICATEURS DE PERFORMANCE", 14f)
         line(stats, "Trades gagnants", winCount().toString(), green)
         line(stats, "Trades perdants", lossCount().toString(), red)
         line(stats, "Gain moyen", money(averageWin()), green)
@@ -581,7 +770,7 @@ class MainActivity : Activity() {
         line(stats, "MFE moyen", money(averageField("mfe")), muted)
 
         val sessions = card()
-        addText("HORLOGE DES SESSIONS FOREX", 14f, cyan, true)
+        cardTitle(sessions, "HORLOGE DES SESSIONS FOREX", 14f)
         line(sessions, "Madagascar", clockTime("Indian/Antananarivo"))
         line(sessions, "Sydney", clockTime("Australia/Sydney"))
         line(sessions, "Tokyo", clockTime("Asia/Tokyo"))
@@ -595,7 +784,7 @@ class MainActivity : Activity() {
         )
 
         val quick = card()
-        addText("ACCÈS RAPIDE", 14f, cyan, true)
+        cardTitle(quick, "ACCÈS RAPIDE", 14f)
         makeButton(quick, "NOUVEAU TRADE") { showTradeForm() }
         makeButton(quick, "OUVRIR LE CALENDRIER") { showCalendar() }
         makeButton(quick, "MES STATISTIQUES") { showStats() }
@@ -643,8 +832,8 @@ class MainActivity : Activity() {
             var balance = initialCapital
             values.add(balance)
 
-            for (i in 0 until trades.length()) {
-                balance += trades.optJSONObject(i)?.optDouble("pnl", 0.0) ?: 0.0
+            for (trade in orderedTrades()) {
+                balance += trade.optDouble("pnl", 0.0)
                 values.add(balance)
             }
 
@@ -725,7 +914,7 @@ class MainActivity : Activity() {
         }.format(month.time).uppercase(Locale.FRENCH)
 
         val topCard = card()
-        addText("CALENDRIER DE TRADING", 15f, cyan, true)
+        cardTitle(topCard, "CALENDRIER DE TRADING", 15f)
 
         val monthRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -793,7 +982,7 @@ class MainActivity : Activity() {
         )
 
         val calendarCard = card()
-        addText("RÉSULTATS PAR JOUR", 14f, cyan, true)
+        cardTitle(calendarCard, "RÉSULTATS PAR JOUR", 14f)
 
         val grid = GridLayout(this).apply {
             columnCount = 8
@@ -949,7 +1138,7 @@ class MainActivity : Activity() {
         )
 
         val legend = card()
-        addText("LÉGENDE", 13f, cyan, true)
+        cardTitle(legend, "LÉGENDE", 13f)
         line(legend, "Journée gagnante", "VERT", green)
         line(legend, "Journée perdante", "ROUGE", red)
         line(legend, "Aujourd'hui", "CONTOUR OR", gold)
@@ -957,7 +1146,7 @@ class MainActivity : Activity() {
         line(legend, "T = nombre de trades", "P&L = résultat", white)
 
         val actions = card()
-        addText("ACTIONS RAPIDES", 14f, cyan, true)
+        cardTitle(actions, "ACTIONS RAPIDES", 14f)
         makeButton(actions, "AJOUTER UN TRADE AUJOURD'HUI") {
             showTradeForm(today(), true)
         }
@@ -992,8 +1181,20 @@ class MainActivity : Activity() {
         refresh("Trade")
         selectedTradeDate = dateValue
 
+        if (tradesOnDate(dateValue).size >= maxTradesPerDay) {
+            val locked = card()
+            cardTitle(locked, "SAISIE VERROUILLÉE", 15f)
+            cardText(locked, "Limite de $maxTradesPerDay trades atteinte le $dateValue. " +
+                "Aucun nouveau trade pour ce jour.", 13f, orange)
+            makeButton(locked, "VOIR LA JOURNÉE") { showDayDetails(dateValue) }
+            return
+        }
+
         val c = card()
-        addText("ENREGISTRER UN TRADE", 15f, cyan, true)
+        cardTitle(c, "ENREGISTRER UN TRADE", 15f)
+        if (dailyLossReached(dateValue)) {
+            cardText(c, "⚠ Limite de perte journalière atteinte : arrête de trader.", 13f, orange, true)
+        }
 
         val asset = input(c, "ACTIF / PAIRE", "XAUUSD")
 
@@ -1006,14 +1207,34 @@ class MainActivity : Activity() {
         c.addView(direction)
 
         val date = input(c, "DATE (AAAA-MM-JJ)", selectedTradeDate)
+        val time = input(c, "HEURE D'ENTRÉE (HH:MM, Madagascar)", clockTime("Indian/Antananarivo").take(5))
+        val nobodyInfo = cardText(c, "", 13f, muted, true)
+        val preview = {
+            val at = Nobody.localMillis(date.text.toString().trim(), time.text.toString().trim())
+            showPreview(nobodyInfo, asset.text.toString(), direction.selectedItem?.toString() ?: "BUY", at)
+        }
+        listOf(asset, date, time).forEach { field ->
+            field.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) { preview() }
+            })
+        }
+        direction.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) { preview() }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        preview()
         val entry = input(c, "PRIX D'ENTRÉE", "", true)
         val stop = input(c, "STOP LOSS", "", true)
         val target = input(c, "TAKE PROFIT", "", true)
         val lot = input(c, "TAILLE DU LOT", "", true)
         val risk = input(c, "RISQUE EN %", "1", true)
+        val exit = input(c, "PRIX DE SORTIE (facultatif)", "", true)
         val pnl = input(c, "RÉSULTAT P&L", "0", true)
         val mae = input(c, "MAE", "0", true)
         val mfe = input(c, "MFE", "0", true)
+        val strategy = input(c, "STRATÉGIE", "")
         val session = input(c, "SESSION", "Londres")
         val emotion = input(c, "ÉMOTION", "Calme")
         val plan = input(c, "PLAN RESPECTÉ ?", "Oui")
@@ -1048,7 +1269,24 @@ class MainActivity : Activity() {
                 return@makeButton
             }
 
+            val timeText = time.text.toString().trim()
+            val at = Nobody.localMillis(dateText, timeText)
+            if (at == null) {
+                message("Heure incorrecte", "Utilise le format HH:MM, par exemple 09:30.")
+                return@makeButton
+            }
+            if (tradesOnDate(dateText).size >= maxTradesPerDay) {
+                message("Saisie verrouillée", "Limite de $maxTradesPerDay trades atteinte le $dateText.")
+                return@makeButton
+            }
+            val analysis = Nobody.find(analyses, asset.text.toString(), at)
+            val riskPercent = risk.text.toString().toDoubleOrNull() ?: 0.0
+
             val obj = JSONObject().apply {
+                put("time", timeText)
+                put("riskMoney", max(0.0, currentBalance() * riskPercent / 100.0))
+                put("alignment", Nobody.alignment(direction.selectedItem.toString(), analysis))
+                if (analysis != null) put("nobody", JSONObject(analysis.toString()))
                 put("id", System.currentTimeMillis())
                 put("asset", asset.text.toString().uppercase(Locale.US))
                 put("direction", direction.selectedItem.toString())
@@ -1058,11 +1296,12 @@ class MainActivity : Activity() {
                 put("target", targetValue)
                 put("lot", lot.text.toString().toDoubleOrNull() ?: 0.0)
                 put("risk", risk.text.toString().toDoubleOrNull() ?: 0.0)
-                put("exit", 0.0)
+                put("exit", exit.text.toString().toDoubleOrNull() ?: 0.0)
                 put("pnl", pnlValue)
                 put("rMultiple", 0.0)
                 put("mae", mae.text.toString().toDoubleOrNull() ?: 0.0)
                 put("mfe", mfe.text.toString().toDoubleOrNull() ?: 0.0)
+                put("strategy", strategy.text.toString())
                 put("session", session.text.toString())
                 put("emotion", emotion.text.toString())
                 put("plan", plan.text.toString())
@@ -1092,7 +1331,7 @@ class MainActivity : Activity() {
         refresh("Journal")
 
         val c = card()
-        addText("HISTORIQUE DES TRADES", 15f, cyan, true)
+        cardTitle(c, "HISTORIQUE DES TRADES", 15f)
         line(c, "Trades enregistrés", trades.length().toString())
         line(
             c,
@@ -1112,12 +1351,7 @@ class MainActivity : Activity() {
             val tradeCard = card()
             val pnl = obj.optDouble("pnl", 0.0)
 
-            addText(
-                "${obj.optString("asset")} — ${obj.optString("direction")}",
-                15f,
-                cyan,
-                true
-            )
+            cardTitle(tradeCard, "${obj.optString("asset")} — ${obj.optString("direction")}", 15f)
 
             line(tradeCard, "Date", obj.optString("date"))
             line(tradeCard, "P&L", money(pnl), if (pnl >= 0) green else red)
@@ -1131,13 +1365,21 @@ class MainActivity : Activity() {
             line(tradeCard, "MFE", obj.optDouble("mfe", 0.0).toString())
             line(tradeCard, "Émotion", obj.optString("emotion"))
             line(tradeCard, "Plan respecté", obj.optString("plan"))
+            if (obj.optDouble("exit", 0.0) != 0.0) {
+                line(tradeCard, "Prix de sortie", obj.optDouble("exit").toString())
+            }
+            line(tradeCard, "Multiple R", rText(listOf(obj)).substringBefore(" ("))
+            line(tradeCard, "NOBODY", obj.optString("alignment", "SANS ANALYSE"))
+            obj.optJSONObject("nobody")?.let {
+                cardText(tradeCard, "${it.optString("biais")} ${Nobody.stars(it)} ${it.optString("resume")}")
+            }
 
             val notes = obj.optString("notes")
             if (notes.isNotBlank()) {
-                addText("Notes : $notes", 12f, muted)
+                cardText(tradeCard, "Notes : $notes")
             }
 
-            makeButton(tradeCard, "SUPPRIMER CE TRADE") {
+            makeButton(tradeCard, "SUPPRIMER CE TRADE", red) {
                 AlertDialog.Builder(this)
                     .setTitle("Supprimer le trade ?")
                     .setMessage("Cette action est définitive.")
@@ -1173,7 +1415,7 @@ class MainActivity : Activity() {
         val dailyPnl = dailyPnlOnDate(date)
 
         val summary = card()
-        addText("RÉSULTATS DE LA JOURNÉE", 15f, cyan, true)
+        cardTitle(summary, "RÉSULTATS DE LA JOURNÉE", 15f)
 
         line(summary, "Date", date)
         line(summary, "Nombre de trades", dayTrades.size.toString())
@@ -1204,12 +1446,7 @@ class MainActivity : Activity() {
                 else -> muted
             }
 
-            addText(
-                "${trade.optString("asset")} — ${trade.optString("direction")}",
-                15f,
-                cyan,
-                true
-            )
+            cardTitle(tradeCard, "${trade.optString("asset")} — ${trade.optString("direction")}", 15f)
 
             line(tradeCard, "Résultat indicatif", status, statusColor)
             line(tradeCard, "P&L", money(pnl), statusColor)
@@ -1219,7 +1456,7 @@ class MainActivity : Activity() {
             line(tradeCard, "Lot", trade.optDouble("lot", 0.0).toString())
             line(tradeCard, "Session", trade.optString("session"))
 
-            makeButton(tradeCard, "SUPPRIMER CE TRADE") {
+            makeButton(tradeCard, "SUPPRIMER CE TRADE", red) {
                 AlertDialog.Builder(this)
                     .setTitle("Supprimer ce trade ?")
                     .setMessage("Cette action est définitive.")
@@ -1259,7 +1496,7 @@ class MainActivity : Activity() {
         refresh("Statistiques")
 
         val c = card()
-        addText("PERFORMANCE GLOBALE", 15f, cyan, true)
+        cardTitle(c, "PERFORMANCE GLOBALE", 15f)
 
         line(c, "Total trades", trades.length().toString())
         line(c, "Trades gagnants", winCount().toString(), green)
@@ -1273,7 +1510,7 @@ class MainActivity : Activity() {
             money(totalPnl()),
             if (totalPnl() >= 0) green else red
         )
-        line(c, "Profit factor", "%.2f".format(profitFactor()), purple)
+        line(c, "Profit factor", factorText(orderedTrades()), purple)
         line(c, "Gain moyen", money(averageWin()), green)
         line(c, "Perte moyenne", money(averageLoss()), red)
         line(
@@ -1285,8 +1522,24 @@ class MainActivity : Activity() {
         line(c, "MAE moyen", money(averageField("mae")))
         line(c, "MFE moyen", money(averageField("mfe")))
 
+        val nobody = card()
+        cardTitle(nobody, "IMPACT DES ANALYSES NOBODY", 15f)
+        listOf("ALIGNÉ", "CONTRAIRE", "WAIT", "SANS ANALYSE").forEach { group ->
+            val list = orderedTrades().filter { it.optString("alignment", "SANS ANALYSE") == group }
+            cardText(nobody, "$group — ${list.size} trade(s)", 13f, gold, true)
+            if (list.isNotEmpty()) {
+                val net = list.sumOf { it.optDouble("pnl", 0.0) }
+                line(nobody, "Réussite",
+                    "%.1f %%".format(list.count { it.optDouble("pnl", 0.0) > 0 } * 100.0 / list.size))
+                line(nobody, "P&L net", money(net), if (net >= 0) green else red)
+                line(nobody, "Profit factor", factorText(list))
+                line(nobody, "R moyen (trades)", rText(list))
+                if (list.size < 30) cardText(nobody, "Échantillon insuffisant (moins de 30 trades).", 11f, orange)
+            }
+        }
+
         val advice = card()
-        addText("CONSEIL DE DISCIPLINE", 15f, cyan, true)
+        cardTitle(advice, "CONSEIL DE DISCIPLINE", 15f)
 
         addText(
             when {
@@ -1312,17 +1565,21 @@ class MainActivity : Activity() {
         refresh("Menu")
 
         val c = card()
-        addText("ESPACE DE TRAVAIL", 15f, cyan, true)
+        cardTitle(c, "ESPACE DE TRAVAIL", 15f)
 
         makeButton(c, "CALCULATEUR DE RISQUE") { showRiskCalculator() }
         makeButton(c, "CALCULATEUR DE LOTS") { showLotCalculator() }
+        makeButton(c, "ANALYSES NOBODY") { showNobody() }
+        makeButton(c, "ASSISTANT DE TRADING") { showAssistant() }
+        makeButton(c, "CODE PIN") { showPinSettings() }
+        makeButton(c, "SAUVEGARDE ET RESTAURATION") { showBackup() }
         makeButton(c, "STATISTIQUES") { showStats() }
         makeButton(c, "OBJECTIFS FINANCIERS") { showObjectives() }
         makeButton(c, "PARAMÈTRES") { showSettings() }
         makeButton(c, "ACCUEIL") { showHome() }
 
         val info = card()
-        addText("NEXUS TERMINAL", 15f, cyan, true)
+        cardTitle(info, "NEXUS TERMINAL", 15f)
         addText("LEONIDAS SPARTAN GOLD", 13f, gold, true)
         addText("Trading journal professionnel", 12f, muted)
         addText("Mode de stockage : local hors ligne", 12f, muted)
@@ -1337,7 +1594,7 @@ class MainActivity : Activity() {
         refresh("Calculateur de risque")
 
         val c = card()
-        addText("CALCUL DU RISQUE", 15f, cyan, true)
+        cardTitle(c, "CALCUL DU RISQUE", 15f)
 
         val capital = input(
             c,
@@ -1382,8 +1639,8 @@ class MainActivity : Activity() {
         refresh("Calculateur de lots")
 
         val c = card()
-        addText("CALCULATEUR DE LOTS", 15f, cyan, true)
-        addText("ESTIMATION — VÉRIFIE LA VALEUR DU POINT", 11f, muted)
+        cardTitle(c, "CALCULATEUR DE LOTS", 15f)
+        cardText(c, "ESTIMATION — VÉRIFIE LA VALEUR DU POINT", 11f)
 
         val capital = input(
             c,
@@ -1436,7 +1693,7 @@ class MainActivity : Activity() {
         refresh("Objectifs")
 
         val c = card()
-        addText("OBJECTIF FINANCIER", 15f, cyan, true)
+        cardTitle(c, "OBJECTIF FINANCIER", 15f)
 
         line(c, "Objectif", money(targetAmount))
         line(c, "Capital initial", money(initialCapital))
@@ -1473,7 +1730,7 @@ class MainActivity : Activity() {
         refresh("Paramètres")
 
         val c = card()
-        addText("CONFIGURATION DU COMPTE", 15f, cyan, true)
+        cardTitle(c, "CONFIGURATION DU COMPTE", 15f)
 
         val name = input(c, "NOM DU TRADER", firstName)
         val capital = input(
@@ -1496,10 +1753,12 @@ class MainActivity : Activity() {
         )
         val maxTrades = input(
             c,
-            "NOMBRE MAXIMUM DE TRADES / JOUR",
+            "NOMBRE MAXIMUM DE TRADES / JOUR (4 AU PLUS)",
             maxTradesPerDay.toString(),
             true
         )
+
+        val window = input(c, "ALERTE ANNONCE (MINUTES AVANT/APRÈS)", newsWindow.toString(), true)
 
         val currencySpinner = Spinner(this)
         currencySpinner.adapter = ArrayAdapter(
@@ -1535,10 +1794,12 @@ class MainActivity : Activity() {
             initialCapital = cap
             targetAmount = obj
             dailyRiskLimit = risk
-            maxTradesPerDay = maxTradesValue
+            maxTradesPerDay = maxTradesValue.coerceAtMost(4)
             currency = currencySpinner.selectedItem.toString()
 
             saveSettings()
+            newsWindow = window.text.toString().toIntOrNull()?.coerceIn(0, 240) ?: newsWindow
+            prefs.edit().putInt("news_window", newsWindow).apply()
 
             message(
                 "Paramètres sauvegardés",
@@ -1549,7 +1810,7 @@ class MainActivity : Activity() {
         }
 
         val info = card()
-        addText("INFORMATIONS", 15f, cyan, true)
+        cardTitle(info, "INFORMATIONS", 15f)
         addText("LEONIDAS SPARTAN GOLD", 14f, white, true)
         addText("NEXUS Trading Journal", 12f, muted)
         addText("Les données sont sauvegardées sur cet appareil.", 12f, muted)
@@ -1560,6 +1821,218 @@ class MainActivity : Activity() {
             11f,
             muted
         )
+    }
+
+    // ---------------------------------------------------------
+    // ANALYSES NOBODY
+    // ---------------------------------------------------------
+
+    private fun loadAnalyses() {
+        analyses = try {
+            JSONArray(prefs.getString("nobody_analyses", "[]") ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
+
+    private fun saveAnalyses() {
+        prefs.edit().putString("nobody_analyses", analyses.toString()).apply()
+    }
+
+    private fun biasColor(bias: String): Int = when (bias) {
+        "BUY" -> green
+        "SELL" -> red
+        else -> orange
+    }
+
+    private fun showPreview(view: TextView, asset: String, direction: String, at: Long?) {
+        val news = if (at == null) emptyList() else Nobody.newsNear(analyses, asset, at, newsWindow)
+        val warning = if (news.isEmpty()) "" else
+            "⚠ ANNONCE FORTE À MOINS DE $newsWindow MIN\n" + news.joinToString("\n") + "\n\n"
+        val a = if (at == null) null else Nobody.find(analyses, asset, at)
+        if (a != null) {
+            val alignment = Nobody.alignment(direction, a)
+            val events = a.optJSONArray("annonces")
+            view.text = buildString {
+                append(warning)
+                append("NOBODY : ${a.optString("biais")} ${Nobody.stars(a)} — $alignment")
+                append("\n${a.optString("resume")}")
+                if (events != null) {
+                    for (i in 0 until events.length()) {
+                        val e = events.optJSONObject(i) ?: continue
+                        append("\n• ${e.optString("heure")} ${e.optString("devise")} ${e.optString("titre")}")
+                    }
+                }
+            }
+            view.setTextColor(if (alignment == "ALIGNÉ" && news.isEmpty()) green else orange)
+            return
+        }
+        val legs = if (at == null) emptyList() else Nobody.legs(analyses, asset, at)
+        view.text = warning + if (legs.isEmpty()) {
+            "NOBODY : aucune analyse valide à cette heure."
+        } else {
+            legs.joinToString("\n") {
+                "NOBODY ${it.optString("actif")} : ${it.optString("biais")} ${Nobody.stars(it)}"
+            }
+        }
+        view.setTextColor(if (news.isEmpty()) muted else orange)
+    }
+
+    private fun showNobody() {
+        refresh("Analyses NOBODY")
+
+        val c = card()
+        cardTitle(c, "IMPORTER", 15f)
+        cardText(c, "Colle le texte JSON de NOBODY, ou choisis un fichier.")
+        val paste = EditText(this).apply {
+            setTextColor(white)
+            setHintTextColor(muted)
+            hint = "{ \"format\": \"nobody-leonidas\", ... }"
+            minLines = 4
+            maxLines = 8
+            gravity = Gravity.TOP
+            setBackgroundColor(panelLight)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        c.addView(paste)
+        makeButton(c, "VÉRIFIER LE TEXTE") { reviewImport(paste.text.toString()) }
+        makeButton(c, "CHOISIR UN FICHIER") { pickFile(pickAnalyses) }
+
+        val list = (0 until analyses.length()).mapNotNull { analyses.optJSONObject(it) }
+            .sortedByDescending { Nobody.millis(it.optString("date")) ?: 0L }
+        if (list.isEmpty()) addText("Aucune analyse importée.", 13f, muted)
+        list.take(50).forEach { a ->
+            val item = card()
+            cardTitle(item, "${a.optString("actif")} — ${a.optString("horizon")}", 14f)
+            cardText(item, "${a.optString("biais")} ${Nobody.stars(a)}", 14f,
+                biasColor(a.optString("biais")), true)
+            line(item, "Publiée", a.optString("date").take(16).replace("T", " "))
+            line(item, "Valide jusqu'au", a.optString("valide_jusqu_a").take(16).replace("T", " "))
+            listOf("resume", "fondamental", "macro", "cot", "banques_centrales").forEach { key ->
+                val value = a.optString(key)
+                if (value.isNotBlank()) {
+                    cardText(item, "${key.replace('_', ' ').uppercase(Locale.FRENCH)}\n$value")
+                }
+            }
+        }
+    }
+
+    private fun reviewImport(text: String) {
+        val incoming = try {
+            Nobody.parse(text)
+        } catch (e: IllegalArgumentException) {
+            message("Import refusé", e.message ?: "Fichier invalide.")
+            return
+        }
+        val preview = incoming.take(8).joinToString("\n") {
+            "${it.optString("actif")} : ${it.optString("biais")} ${Nobody.stars(it)}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("${incoming.size} analyse(s) trouvée(s)")
+            .setMessage(preview)
+            .setNegativeButton("ANNULER", null)
+            .setPositiveButton("ENREGISTRER") { _, _ ->
+                val added = Nobody.merge(analyses, incoming)
+                saveAnalyses()
+                showNobody()
+                message("Import terminé",
+                    "$added ajoutée(s), ${incoming.size - added} doublon(s) ignoré(s).")
+            }
+            .show()
+    }
+
+    // ---------------------------------------------------------
+    // SAUVEGARDE ET RESTAURATION
+    // ---------------------------------------------------------
+
+    private fun showBackup() {
+        refresh("Sauvegarde")
+        val c = card()
+        cardTitle(c, "SAUVEGARDE ET RESTAURATION", 15f)
+        cardText(c, "La restauration ajoute les éléments manquants sans rien effacer.")
+        makeButton(c, "EXPORTER UNE SAUVEGARDE") {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "leonidas-${today()}.json")
+            awaitingResult = true
+            startActivityForResult(intent, createBackup)
+        }
+        makeButton(c, "RESTAURER UNE SAUVEGARDE") { pickFile(openBackup) }
+    }
+
+    private fun pickFile(request: Int) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+        awaitingResult = true
+        startActivityForResult(intent, request)
+    }
+
+    @Deprecated("API Activity classique")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        awaitingResult = false
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        try {
+            if (requestCode == createBackup) {
+                val backup = JSONObject()
+                    .put("app", "leonidas")
+                    .put("trades", trades)
+                    .put("analyses", analyses)
+                    .put("settings", JSONObject()
+                        .put("first_name", firstName)
+                        .put("currency", currency)
+                        .put("initial_capital", initialCapital)
+                        .put("target_amount", targetAmount)
+                        .put("daily_risk_limit", dailyRiskLimit))
+                val output = contentResolver.openOutputStream(uri) ?: throw IOException()
+                output.use { it.write(backup.toString().toByteArray(Charsets.UTF_8)) }
+                message("Sauvegarde", "Fichier enregistré.")
+                return
+            }
+            val input = contentResolver.openInputStream(uri) ?: throw IOException()
+            val text = input.use { it.readBytes().toString(Charsets.UTF_8) }
+            if (requestCode == pickAnalyses) reviewImport(text)
+            if (requestCode == openBackup) restore(text)
+        } catch (_: Exception) {
+            message("Erreur", "Impossible de lire ou d'écrire ce fichier.")
+        }
+    }
+
+    private fun restore(text: String) {
+        val backup = JSONObject(text)
+        val savedTrades = backup.optJSONArray("trades")
+        if (backup.optString("app") != "leonidas" || savedTrades == null) {
+            message("Restauration refusée", "Ce n'est pas une sauvegarde LEONIDAS.")
+            return
+        }
+        val ids = (0 until trades.length())
+            .mapNotNull { trades.optJSONObject(it)?.optLong("id") }.toMutableSet()
+        var added = 0
+        for (i in 0 until savedTrades.length()) {
+            val t = savedTrades.optJSONObject(i) ?: continue
+            if (ids.add(t.optLong("id"))) {
+                trades.put(t)
+                added++
+            }
+        }
+        val saved = backup.optJSONArray("analyses") ?: JSONArray()
+        Nobody.merge(analyses, (0 until saved.length()).mapNotNull { saved.optJSONObject(it) })
+        val settings = backup.optJSONObject("settings")
+        if (initialCapital == 0.0 && settings != null) {
+            firstName = settings.optString("first_name", firstName)
+            currency = settings.optString("currency", currency)
+            initialCapital = settings.optDouble("initial_capital", 0.0)
+            targetAmount = settings.optDouble("target_amount", targetAmount)
+            dailyRiskLimit = settings.optDouble("daily_risk_limit", dailyRiskLimit)
+            saveSettings()
+        }
+        saveTrades()
+        saveAnalyses()
+        showHome()
+        message("Restauration terminée", "$added trade(s) ajouté(s).")
     }
 
     // ---------------------------------------------------------

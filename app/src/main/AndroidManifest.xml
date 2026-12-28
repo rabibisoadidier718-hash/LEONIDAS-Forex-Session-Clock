@@ -7,7 +7,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="LEONIDAS Session Clock"
+        android:label="LEONIDAS V2"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:supportsRtl="true">
 
