@@ -17,11 +17,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Réutilise la même clé de signature pour que les mises à jour s'installent par-dessus.
+      # Clé de signature créée une fois puis réutilisée, pour mettre à jour sans désinstaller.
       - uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: leonidas-debug-keystore
+          path: ~/signing
+          key: leonidas-signing-v1
+
+      - name: Clé de signature
+        run: |
+          if [ ! -f ~/signing/debug.keystore ]; then
+            mkdir -p ~/signing
+            keytool -genkeypair -keystore ~/signing/debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          echo "LEONIDAS_KEYSTORE=$HOME/signing/debug.keystore" >> "$GITHUB_ENV"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -29,6 +38,9 @@ jobs:
 
       - name: Build APK
         run: gradle assembleDebug
+
+      - name: Empreinte de la signature
+        run: keytool -list -keystore "$LEONIDAS_KEYSTORE" -storepass android
 
       - uses: actions/upload-artifact@v4
         with:

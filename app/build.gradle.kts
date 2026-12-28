@@ -16,6 +16,12 @@ android {
         versionName = "2.1"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            System.getenv("LEONIDAS_KEYSTORE")?.let { storeFile = file(it) }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
