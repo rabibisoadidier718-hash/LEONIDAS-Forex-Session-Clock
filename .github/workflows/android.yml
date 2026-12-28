@@ -17,6 +17,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # Réutilise la même clé de signature pour que les mises à jour s'installent par-dessus.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: leonidas-debug-keystore
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'

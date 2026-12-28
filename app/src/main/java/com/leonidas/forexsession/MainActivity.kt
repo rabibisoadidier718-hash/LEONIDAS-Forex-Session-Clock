@@ -745,6 +745,17 @@ class MainActivity : Activity() {
     }
 
     private var period = "TOUT"
+    private var resultFilter = "TOUS"
+    private var assetFilter = ""
+    private val createCsv = 4
+
+    private fun percentOfCapital(value: Double): String =
+        if (initialCapital > 0) String.format(Locale.US, "%+.2f %%", value / initialCapital * 100) else "—"
+
+    private fun resultOf(t: JSONObject): String {
+        val value = t.optDouble("pnl", 0.0)
+        return if (value > 0) "GAINS" else if (value < 0) "PERTES" else "NEUTRES"
+    }
 
     private fun periodStart(): String {
         val cal = newMadagascarCalendar()
@@ -820,7 +831,7 @@ class MainActivity : Activity() {
         }
         if (p.count in 1..29) addText("Échantillon insuffisant : ${p.count} trade(s) sur 30.", 11f, orange)
 
-        kpiRow(Triple("P&L NET", signed(p.net), tone(p.net)),
+        kpiRow(Triple("P&L NET", "${signed(p.net)}\n${percentOfCapital(p.net)}", tone(p.net)),
             Triple("TRADES", p.count.toString(), white))
         kpiRow(Triple("GAIN MOYEN", signed(p.averageWin), green),
             Triple("PERTE MOYENNE", signed(p.averageLoss), red))
@@ -1225,6 +1236,20 @@ class MainActivity : Activity() {
         val entry = input(c, "PRIX D'ENTRÉE", "", true)
         val stop = input(c, "STOP LOSS", "", true)
         val target = input(c, "TAKE PROFIT", "", true)
+        val rrInfo = cardText(c, "RR prévu : —", 14f, cyan, true)
+        listOf(entry, stop, target).forEach { field ->
+            field.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    val e = entry.text.toString().toDoubleOrNull()
+                    val sl = stop.text.toString().toDoubleOrNull()
+                    val tp = target.text.toString().toDoubleOrNull()
+                    rrInfo.text = if (e == null || sl == null || tp == null || e == sl) "RR prévu : —"
+                        else "RR prévu : 1 : %.2f".format(abs(tp - e) / abs(e - sl))
+                }
+            })
+        }
         val lot = input(c, "TAILLE DU LOT", "", true)
         val risk = input(c, "RISQUE EN %", "1", true)
         val exit = input(c, "PRIX DE SORTIE (facultatif)", "", true)
@@ -1343,8 +1368,41 @@ class MainActivity : Activity() {
             return
         }
 
+        val filters = card()
+        cardTitle(filters, "FILTRES", 13f)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("TOUS", "GAINS", "PERTES", "NEUTRES").forEach { name ->
+            val b = Button(this).apply {
+                text = name
+                textSize = 10f
+                setTextColor(if (name == resultFilter) navy else white)
+                setBackgroundColor(if (name == resultFilter) gold else panelLight)
+                setOnClickListener {
+                    resultFilter = name
+                    showJournal()
+                }
+            }
+            row.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        filters.addView(row)
+        val search = input(filters, "ACTIF (vide = tous)", assetFilter)
+        makeButton(filters, "FILTRER PAR ACTIF") {
+            assetFilter = search.text.toString().trim()
+            showJournal()
+        }
+        makeButton(filters, "EXPORTER EN CSV (tous les trades)") {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/csv")
+                .putExtra(Intent.EXTRA_TITLE, "leonidas-${today()}.csv")
+            awaitingResult = true
+            startActivityForResult(intent, createCsv)
+        }
+
         for (i in trades.length() - 1 downTo 0) {
             val obj = trades.optJSONObject(i) ?: continue
+            if (resultFilter != "TOUS" && resultOf(obj) != resultFilter) continue
+            if (!obj.optString("asset").contains(assetFilter, ignoreCase = true)) continue
             val tradeCard = card()
             val pnl = obj.optDouble("pnl", 0.0)
 
@@ -1352,6 +1410,7 @@ class MainActivity : Activity() {
 
             line(tradeCard, "Date", obj.optString("date"))
             line(tradeCard, "P&L", money(pnl), if (pnl >= 0) green else red)
+            line(tradeCard, "P&L en % du capital", percentOfCapital(pnl), tone(pnl))
             line(tradeCard, "Session", obj.optString("session"))
             line(tradeCard, "Prix d'entrée", obj.optDouble("entry", 0.0).toString())
             line(tradeCard, "Stop Loss", obj.optDouble("stop", 0.0).toString())
@@ -1973,6 +2032,27 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         if (resultCode != RESULT_OK) return
         try {
+            if (requestCode == createCsv) {
+                val columns = listOf("date", "time", "asset", "direction", "entry", "stop", "target",
+                    "exit", "lot", "risk", "pnl", "strategy", "session", "emotion", "plan", "error",
+                    "notes", "alignment")
+                // Guillemets doublés ; un texte commençant comme une formule est neutralisé.
+                fun cell(value: String): String {
+                    val formula = value.isNotEmpty() && value[0] in "=+-@" && value.toDoubleOrNull() == null
+                    val safe = if (formula) "'$value" else value
+                    return "\"" + safe.replace("\"", "\"\"") + "\""
+                }
+                val csv = buildString {
+                    append(columns.joinToString(",")).append("\n")
+                    orderedTrades().forEach { t ->
+                        append(columns.joinToString(",") { cell(t.optString(it)) }).append("\n")
+                    }
+                }
+                val output = contentResolver.openOutputStream(uri) ?: throw IOException()
+                output.use { it.write(csv.toByteArray(Charsets.UTF_8)) }
+                message("Export CSV", "Fichier enregistré.")
+                return
+            }
             if (requestCode == createBackup) {
                 val backup = JSONObject()
                     .put("app", "leonidas")
