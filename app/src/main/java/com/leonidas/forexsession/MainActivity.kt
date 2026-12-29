@@ -862,9 +862,6 @@ class MainActivity : Activity() {
     }
 
     private var period = "TOUT"
-    private val coachHistory = mutableListOf<Pair<String, String>>()
-    private var coachBusy = false
-    private var coachError = ""
 
     private fun coachJournal(): String {
         val p = perf("")
@@ -890,88 +887,46 @@ class MainActivity : Activity() {
         return text.toString()
     }
 
-    private fun askCoach(question: String) {
-        val key = prefs.getString("coach_key", "").orEmpty()
-        if (key.isBlank()) {
-            message("Clé manquante", "Enregistre d'abord ta clé Gemini en bas de cette page.")
-            return
-        }
-        if (coachBusy || question.isBlank()) return
-        val model = prefs.getString("coach_model", Coach.DEFAULT_MODEL).orEmpty()
-        val journal = coachJournal()
-        val history = coachHistory.toList()
-        coachBusy = true
-        coachError = ""
-        showCoach()
-        Thread {
-            var answer: String? = null
-            var error = ""
-            try {
-                answer = Coach.ask(key, model, journal, history, question)
-            } catch (e: IOException) {
-                error = if (e.message?.contains(" ") == true && e !is java.net.UnknownHostException)
-                    e.message.orEmpty() else "Pas de connexion Internet."
-            } catch (_: Exception) {
-                error = "La réponse de l'IA n'a pas pu être lue."
-            }
-            runOnUiThread {
-                coachBusy = false
-                coachError = error
-                answer?.let { coachHistory.add(question to it) }
-                if (currentPage == "Coach IA") showCoach()
-            }
-        }.start()
-    }
-
-    private fun showCoach() {
+    private fun showCoach(topic: String = "") {
         refresh("Coach IA")
 
         val c = card()
         cardTitle(c, "TON COACH DE TRADING", 16f)
-        cardText(c, "Il analyse ton journal et te corrige. Il ne donne aucun signal et peut se tromper.")
-        listOf(
-            "ANALYSE MES TRADES" to "Analyse mes trades, corrige mes erreurs et dis-moi quoi changer en priorité.",
-            "MONEY MANAGEMENT" to "Juge mon money management : risque par trade, lot, RR, perte journalière. Corrige-moi.",
-            "PSYCHOLOGIE" to "Analyse ma psychologie de trader à partir de mes émotions, erreurs et respect du plan.",
-            "MON OBJECTIF" to "Où j'en suis par rapport à mon objectif ? Donne-moi un plan réaliste par étapes.",
-            "CORRIGE MON DERNIER TRADE" to "Corrige mon dernier trade : ce qui est bien, ce qui ne l'est pas, et quoi faire la prochaine fois."
-        ).forEach { (name, question) -> makeButton(c, name) { askCoach(question) } }
-        val free = input(c, "TA QUESTION AU COACH", "")
-        makeButton(c, "ENVOYER") { askCoach(free.text.toString().trim()) }
+        cardText(c, "Intégré, sans clé ni Internet. Il applique des règles à ton journal ; " +
+            "il ne donne aucun signal et ne garantit aucun gain.")
+        listOf("CORRIGE MON DERNIER TRADE", "MONEY MANAGEMENT", "PSYCHOLOGIE", "MON OBJECTIF")
+            .forEach { name -> makeButton(c, name) { showCoach(name) } }
 
-        if (coachBusy) addText("Le coach réfléchit…", 14f, cyan, true)
-        if (coachError.isNotBlank()) addText(coachError, 13f, orange, true)
-        coachHistory.asReversed().forEach { (question, answer) ->
-            val item = card()
-            cardText(item, question, 12f, gold, true)
-            cardText(item, answer, 14f, white).setTextIsSelectable(true)
+        val p = perf("")
+        val list = orderedTrades()
+        val advice = when (topic) {
+            "CORRIGE MON DERNIER TRADE" -> Coach.lastTrade(list)
+            "MONEY MANAGEMENT" -> Coach.moneyManagement(list, p, currentBalance(), dailyRiskLimit, maxTradesPerDay)
+            "PSYCHOLOGIE" -> Coach.psychology(list)
+            "MON OBJECTIF" -> Coach.objective(p, currentBalance(), targetAmount)
+            else -> emptyList()
+        }
+        if (advice.isNotEmpty()) {
+            val answer = card()
+            cardTitle(answer, topic, 14f)
+            advice.forEach { cardText(answer, it, 14f, white) }
         }
 
-        val settings = card()
-        cardTitle(settings, "RÉGLAGES DU COACH", 13f)
-        cardText(settings, "Il faut Internet et une clé API Gemini (créée sur aistudio.google.com, " +
-            "réservée aux 18 ans et plus). À chaque question, tes chiffres, tes 30 derniers trades et tes " +
-            "notes sont envoyés à Google. Avec une clé gratuite, Google peut les lire et les utiliser " +
-            "pour améliorer ses produits : n'écris rien de personnel.")
-        val hasKey = prefs.getString("coach_key", "").orEmpty().isNotBlank()
-        val key = input(settings, if (hasKey) "CLÉ GEMINI (enregistrée)" else "CLÉ GEMINI", "")
-        key.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        val model = input(settings, "MODÈLE", prefs.getString("coach_model", Coach.DEFAULT_MODEL).orEmpty())
-        makeButton(settings, "ENREGISTRER") {
-            val editor = prefs.edit()
-            val typed = key.text.toString().trim()
-            if (typed.isNotBlank()) editor.putString("coach_key", typed)
-            val name = model.text.toString().trim()
-            editor.putString("coach_model",
-                if (Regex("[A-Za-z0-9._-]+").matches(name)) name else Coach.DEFAULT_MODEL)
-            editor.apply()
-            showCoach()
-        }
-        if (hasKey) {
-            makeButton(settings, "SUPPRIMER LA CLÉ", red) {
-                prefs.edit().remove("coach_key").apply()
-                showCoach()
+        val more = card()
+        cardTitle(more, "POSER UNE QUESTION LIBRE", 13f)
+        cardText(more, "Envoie ton bilan à une application d'IA installée sur ton téléphone. " +
+            "Ton capital, tes chiffres, tes 30 derniers trades et tes notes lui seront transmis : " +
+            "relis avant d'envoyer.")
+        val question = input(more, "TA QUESTION", "")
+        makeButton(more, "ENVOYER À UNE IA") {
+            val asked = question.text.toString().trim().ifBlank {
+                "Analyse mes trades, corrige-moi et donne-moi un plan pour mon objectif."
             }
+            val text = "Tu es un coach de trading rigoureux. Réponds en français simple : money management, " +
+                "psychologie, discipline, objectif réaliste. Corrige-moi franchement, sans signal d'achat " +
+                "ou de vente et sans promettre de gain.\n\nMa question : $asked\n\nMON JOURNAL :\n${coachJournal()}"
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            startActivity(Intent.createChooser(send, "Choisir une application"))
         }
     }
     private var resultFilter = "TOUS"
