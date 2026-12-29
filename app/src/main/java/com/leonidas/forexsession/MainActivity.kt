@@ -590,7 +590,83 @@ class MainActivity : Activity() {
         return total
     }
 
-    private fun currentBalance(): Double = initialCapital + totalPnl()
+    private fun currentBalance(): Double = capital() + totalPnl()
+
+    // Dépôts et retraits : ils changent le solde, jamais le P&L.
+    private fun movements(): JSONArray = try {
+        JSONArray(prefs.getString("movements", "[]") ?: "[]")
+    } catch (_: Exception) {
+        JSONArray()
+    }
+
+    private fun netDeposits(): Double {
+        val list = movements()
+        return (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+            .sumOf { it.optDouble("amount", 0.0) }
+    }
+
+    /** Argent mis sur le compte : capital initial + dépôts - retraits. */
+    private fun capital(): Double = initialCapital + netDeposits()
+
+    private fun showDeposits() {
+        refresh("Dépôts et retraits")
+
+        val summary = card()
+        cardTitle(summary, "SOLDE", 15f)
+        line(summary, "Capital initial", money(initialCapital))
+        line(summary, "Dépôts et retraits", signed(netDeposits()), tone(netDeposits()))
+        line(summary, "P&L des trades", signed(totalPnl()), tone(totalPnl()))
+        line(summary, "Solde actuel", money(currentBalance()), gold)
+
+        val c = card()
+        cardTitle(c, "NOUVELLE OPÉRATION", 14f)
+        val type = Spinner(this)
+        type.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, listOf("DÉPÔT", "RETRAIT")
+        )
+        c.addView(type)
+        val date = input(c, "DATE (AAAA-MM-JJ)", today())
+        val amount = input(c, "MONTANT", "", true)
+        makeButton(c, "ENREGISTRER L'OPÉRATION") {
+            val value = amount.text.toString().replace(',', '.').toDoubleOrNull()
+            val dateText = date.text.toString().trim()
+            val withdrawal = type.selectedItem.toString() == "RETRAIT"
+            if (value == null || value <= 0 || Nobody.localMillis(dateText, "00:00") == null) {
+                message("Opération refusée", "Saisis un montant positif et une date valide.")
+            } else if (withdrawal && value > currentBalance()) {
+                message("Opération refusée", "Le retrait dépasse le solde actuel.")
+            } else {
+                val list = movements().put(
+                    JSONObject()
+                        .put("id", System.currentTimeMillis())
+                        .put("date", dateText)
+                        .put("amount", if (withdrawal) -value else value)
+                )
+                prefs.edit().putString("movements", list.toString()).apply()
+                showDeposits()
+            }
+        }
+
+        val list = movements()
+        for (i in list.length() - 1 downTo 0) {
+            val movement = list.optJSONObject(i) ?: continue
+            val value = movement.optDouble("amount", 0.0)
+            val item = card()
+            cardTitle(item, if (value < 0) "RETRAIT" else "DÉPÔT", 13f)
+            line(item, movement.optString("date"), signed(value), tone(value))
+            makeButton(item, "SUPPRIMER", red) {
+                AlertDialog.Builder(this)
+                    .setMessage("Supprimer cette opération ?")
+                    .setNegativeButton("ANNULER", null)
+                    .setPositiveButton("SUPPRIMER") { _, _ ->
+                        list.remove(i)
+                        prefs.edit().putString("movements", list.toString()).apply()
+                        showDeposits()
+                    }
+                    .show()
+            }
+        }
+    }
 
     private fun orderedTrades(): List<JSONObject> =
         (0 until trades.length()).mapNotNull { trades.optJSONObject(it) }
@@ -611,7 +687,7 @@ class MainActivity : Activity() {
     }
 
     private fun dailyLossLimit(date: String): Double {
-        val startBalance = initialCapital +
+        val startBalance = capital() +
             orderedTrades().filter { it.optString("date") < date }.sumOf { it.optDouble("pnl", 0.0) }
         return max(0.0, startBalance * dailyRiskLimit / 100.0)
     }
@@ -689,8 +765,8 @@ class MainActivity : Activity() {
     }
 
     private fun maxDrawdown(): Double {
-        var balance = initialCapital
-        var peak = initialCapital
+        var balance = capital()
+        var peak = capital()
         var worst = 0.0
 
         for (trade in orderedTrades()) {
@@ -915,7 +991,7 @@ class MainActivity : Activity() {
     }
 
     private fun percentOfCapital(value: Double): String =
-        if (initialCapital > 0) String.format(Locale.US, "%+.2f %%", value / initialCapital * 100) else "—"
+        if (capital() > 0) String.format(Locale.US, "%+.2f %%", value / capital() * 100) else "—"
 
     private fun resultOf(t: JSONObject): String {
         val value = t.optDouble("pnl", 0.0)
@@ -933,7 +1009,7 @@ class MainActivity : Activity() {
         return formatDate(cal)
     }
 
-    private fun perf(from: String = periodStart()) = Perf(orderedTrades(), initialCapital, from)
+    private fun perf(from: String = periodStart()) = Perf(orderedTrades(), capital(), from)
 
     private fun number(value: Double?, pattern: String = "%.2f"): String =
         if (value == null) "—" else String.format(Locale.US, pattern, value)
@@ -974,6 +1050,7 @@ class MainActivity : Activity() {
     private fun day(date: String) = if (date.length == 10) "${date.substring(8)}/${date.substring(5, 7)}" else ""
 
     private fun showDashboard() {
+        makeButton(content, "DÉPÔT / RETRAIT") { showDeposits() }
         makeButton(content, "COMPRENDRE LES TERMES") { showGlossary() }
         val selector = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("7 J", "30 J", "MOIS", "TOUT").forEach { name ->
@@ -992,7 +1069,7 @@ class MainActivity : Activity() {
         content.addView(selector, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
         val p = perf()
-        if (initialCapital <= 0) {
+        if (capital() <= 0) {
             addText("Saisis ton capital initial (Menu, Paramètres) pour le drawdown en %.", 12f, orange)
         }
         if (p.count in 1..29) addText("Échantillon insuffisant : ${p.count} trade(s) sur 30.", 11f, orange)
@@ -1837,6 +1914,7 @@ class MainActivity : Activity() {
         makeButton(c, "CALCULATEUR DE LOTS") { showLotCalculator() }
         makeButton(c, "ANALYSES NOBODY") { showNobody() }
         makeButton(c, "ASSISTANT DE TRADING") { showAssistant() }
+        makeButton(c, "DÉPÔTS ET RETRAITS") { showDeposits() }
         makeButton(c, "LEXIQUE DES TERMES") { showGlossary() }
         makeButton(c, if (lightTheme) "PASSER AU THÈME SOMBRE" else "PASSER AU THÈME CLAIR") {
             prefs.edit().putString("theme", if (lightTheme) "dark" else "light").commit()
@@ -2285,6 +2363,7 @@ class MainActivity : Activity() {
                     .put("app", "leonidas")
                     .put("trades", trades)
                     .put("analyses", analyses)
+                    .put("movements", movements())
                     .put("settings", JSONObject()
                         .put("first_name", firstName)
                         .put("currency", currency)
@@ -2349,6 +2428,15 @@ class MainActivity : Activity() {
             dailyRiskLimit = settings.optDouble("daily_risk_limit", dailyRiskLimit)
             saveSettings()
         }
+        val current = movements()
+        val movementIds = (0 until current.length())
+            .mapNotNull { current.optJSONObject(it)?.optLong("id") }.toMutableSet()
+        val savedMovements = backup.optJSONArray("movements") ?: JSONArray()
+        for (i in 0 until savedMovements.length()) {
+            val movement = savedMovements.optJSONObject(i) ?: continue
+            if (movementIds.add(movement.optLong("id"))) current.put(movement)
+        }
+        prefs.edit().putString("movements", current.toString()).apply()
         saveTrades()
         saveAnalyses()
         showHome()
