@@ -862,6 +862,118 @@ class MainActivity : Activity() {
     }
 
     private var period = "TOUT"
+    private val coachHistory = mutableListOf<Pair<String, String>>()
+    private var coachBusy = false
+    private var coachError = ""
+
+    private fun coachJournal(): String {
+        val p = perf("")
+        val text = StringBuilder()
+        text.append("Devise : $currency. Aujourd'hui : ${today()}.\n")
+        text.append("Capital déposé : ${capital()}. Solde : ${currentBalance()}. Objectif : $targetAmount.\n")
+        text.append("Règles : $maxTradesPerDay trades par jour au plus, perte journalière max $dailyRiskLimit %.\n")
+        text.append("Trades : ${p.count}. P&L net : ${p.net}. Win rate : ${number(p.winRate)}. ")
+        text.append("Profit factor : ${number(p.profitFactor)}. RR réalisé : ${number(p.realisedRr)}. ")
+        text.append("RR prévu : ${number(p.plannedRr)}. R moyen : ${number(p.averageR)}. ")
+        text.append("Drawdown max : ${p.maxDrawdown}. Série de pertes max : ${p.bestLossStreak}.\n")
+        Assistant.report(orderedTrades(), dailyRiskLimit).forEach { (title, lines) ->
+            text.append("$title : ${lines.take(5).joinToString(" | ")}\n")
+        }
+        val fields = listOf("date", "time", "asset", "direction", "entry", "stop", "target", "lot",
+            "risk", "pnl", "strategy", "session", "emotion", "plan", "error", "notes", "alignment")
+        text.append("30 derniers trades :\n")
+        orderedTrades().takeLast(30).forEach { t ->
+            text.append(fields.filter { t.optString(it).isNotBlank() }
+                .joinToString("; ") { "$it=${t.optString(it).take(200)}" })
+            text.append("\n")
+        }
+        return text.toString()
+    }
+
+    private fun askCoach(question: String) {
+        val key = prefs.getString("coach_key", "").orEmpty()
+        if (key.isBlank()) {
+            message("Clé manquante", "Enregistre d'abord ta clé Gemini en bas de cette page.")
+            return
+        }
+        if (coachBusy || question.isBlank()) return
+        val model = prefs.getString("coach_model", Coach.DEFAULT_MODEL).orEmpty()
+        val journal = coachJournal()
+        val history = coachHistory.toList()
+        coachBusy = true
+        coachError = ""
+        showCoach()
+        Thread {
+            var answer: String? = null
+            var error = ""
+            try {
+                answer = Coach.ask(key, model, journal, history, question)
+            } catch (e: IOException) {
+                error = if (e.message?.contains(" ") == true && e !is java.net.UnknownHostException)
+                    e.message.orEmpty() else "Pas de connexion Internet."
+            } catch (_: Exception) {
+                error = "La réponse de l'IA n'a pas pu être lue."
+            }
+            runOnUiThread {
+                coachBusy = false
+                coachError = error
+                answer?.let { coachHistory.add(question to it) }
+                if (currentPage == "Coach IA") showCoach()
+            }
+        }.start()
+    }
+
+    private fun showCoach() {
+        refresh("Coach IA")
+
+        val c = card()
+        cardTitle(c, "TON COACH DE TRADING", 16f)
+        cardText(c, "Il analyse ton journal et te corrige. Il ne donne aucun signal et peut se tromper.")
+        listOf(
+            "ANALYSE MES TRADES" to "Analyse mes trades, corrige mes erreurs et dis-moi quoi changer en priorité.",
+            "MONEY MANAGEMENT" to "Juge mon money management : risque par trade, lot, RR, perte journalière. Corrige-moi.",
+            "PSYCHOLOGIE" to "Analyse ma psychologie de trader à partir de mes émotions, erreurs et respect du plan.",
+            "MON OBJECTIF" to "Où j'en suis par rapport à mon objectif ? Donne-moi un plan réaliste par étapes.",
+            "CORRIGE MON DERNIER TRADE" to "Corrige mon dernier trade : ce qui est bien, ce qui ne l'est pas, et quoi faire la prochaine fois."
+        ).forEach { (name, question) -> makeButton(c, name) { askCoach(question) } }
+        val free = input(c, "TA QUESTION AU COACH", "")
+        makeButton(c, "ENVOYER") { askCoach(free.text.toString().trim()) }
+
+        if (coachBusy) addText("Le coach réfléchit…", 14f, cyan, true)
+        if (coachError.isNotBlank()) addText(coachError, 13f, orange, true)
+        coachHistory.asReversed().forEach { (question, answer) ->
+            val item = card()
+            cardText(item, question, 12f, gold, true)
+            cardText(item, answer, 14f, white).setTextIsSelectable(true)
+        }
+
+        val settings = card()
+        cardTitle(settings, "RÉGLAGES DU COACH", 13f)
+        cardText(settings, "Il faut Internet et une clé API Gemini (créée sur aistudio.google.com, " +
+            "réservée aux 18 ans et plus). À chaque question, tes chiffres, tes 30 derniers trades et tes " +
+            "notes sont envoyés à Google. Avec une clé gratuite, Google peut les lire et les utiliser " +
+            "pour améliorer ses produits : n'écris rien de personnel.")
+        val hasKey = prefs.getString("coach_key", "").orEmpty().isNotBlank()
+        val key = input(settings, if (hasKey) "CLÉ GEMINI (enregistrée)" else "CLÉ GEMINI", "")
+        key.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        val model = input(settings, "MODÈLE", prefs.getString("coach_model", Coach.DEFAULT_MODEL).orEmpty())
+        makeButton(settings, "ENREGISTRER") {
+            val editor = prefs.edit()
+            val typed = key.text.toString().trim()
+            if (typed.isNotBlank()) editor.putString("coach_key", typed)
+            val name = model.text.toString().trim()
+            editor.putString("coach_model",
+                if (Regex("[A-Za-z0-9._-]+").matches(name)) name else Coach.DEFAULT_MODEL)
+            editor.apply()
+            showCoach()
+        }
+        if (hasKey) {
+            makeButton(settings, "SUPPRIMER LA CLÉ", red) {
+                prefs.edit().remove("coach_key").apply()
+                showCoach()
+            }
+        }
+    }
     private var resultFilter = "TOUS"
     private var assetFilter = ""
     private val createCsv = 4
@@ -1050,6 +1162,7 @@ class MainActivity : Activity() {
     private fun day(date: String) = if (date.length == 10) "${date.substring(8)}/${date.substring(5, 7)}" else ""
 
     private fun showDashboard() {
+        makeButton(content, "🤖 COACH IA") { showCoach() }
         makeButton(content, "DÉPÔT / RETRAIT") { showDeposits() }
         makeButton(content, "COMPRENDRE LES TERMES") { showGlossary() }
         val selector = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1914,6 +2027,7 @@ class MainActivity : Activity() {
         makeButton(c, "CALCULATEUR DE LOTS") { showLotCalculator() }
         makeButton(c, "ANALYSES NOBODY") { showNobody() }
         makeButton(c, "ASSISTANT DE TRADING") { showAssistant() }
+        makeButton(c, "COACH IA") { showCoach() }
         makeButton(c, "DÉPÔTS ET RETRAITS") { showDeposits() }
         makeButton(c, "LEXIQUE DES TERMES") { showGlossary() }
         makeButton(c, if (lightTheme) "PASSER AU THÈME SOMBRE" else "PASSER AU THÈME CLAIR") {
