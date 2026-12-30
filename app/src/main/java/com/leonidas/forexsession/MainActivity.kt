@@ -876,10 +876,17 @@ class MainActivity : Activity() {
         Assistant.report(orderedTrades(), dailyRiskLimit).forEach { (title, lines) ->
             text.append("$title : ${lines.take(5).joinToString(" | ")}\n")
         }
-        val fields = listOf("date", "time", "asset", "direction", "entry", "stop", "target", "lot",
-            "risk", "pnl", "strategy", "session", "emotion", "plan", "error", "notes", "alignment")
-        text.append("30 derniers trades :\n")
-        orderedTrades().takeLast(30).forEach { t ->
+        val moves = movements()
+        for (i in 0 until moves.length()) {
+            val move = moves.optJSONObject(i) ?: continue
+            text.append("Dépôt ou retrait ${move.optString("date")} : ${move.optDouble("amount")}\n")
+        }
+        val fields = listOf("date", "time", "asset", "direction", "entry", "stop", "target", "exit", "lot",
+            "risk", "riskMoney", "pnl", "mae", "mfe", "duration", "strategy", "session", "emotion",
+            "emotionAfter", "plan", "error", "notes", "alignment")
+        // Limite de taille du partage Android : les 200 trades les plus récents.
+        text.append("Trades (200 plus récents au plus) :\n")
+        orderedTrades().takeLast(200).forEach { t ->
             text.append(fields.filter { t.optString(it).isNotBlank() }
                 .joinToString("; ") { "$it=${t.optString(it).take(200)}" })
             text.append("\n")
@@ -894,12 +901,23 @@ class MainActivity : Activity() {
         cardTitle(c, "TON COACH DE TRADING", 16f)
         cardText(c, "Intégré, sans clé ni Internet. Il applique des règles à ton journal ; " +
             "il ne donne aucun signal et ne garantit aucun gain.")
-        listOf("CORRIGE MON DERNIER TRADE", "MONEY MANAGEMENT", "PSYCHOLOGIE", "MON OBJECTIF")
+        listOf("LIRE TOUT MON JOURNAL", "CORRIGE MON DERNIER TRADE", "MONEY MANAGEMENT", "PSYCHOLOGIE", "MON OBJECTIF")
             .forEach { name -> makeButton(c, name) { showCoach(name) } }
 
         val p = perf("")
         val list = orderedTrades()
         val advice = when (topic) {
+            "LIRE TOUT MON JOURNAL" ->
+                listOf("J'ai lu ${list.size} trade(s) et ${movements().length()} dépôt(s) ou retrait(s).",
+                    "— MONEY MANAGEMENT —") +
+                    Coach.moneyManagement(list, p, currentBalance(), dailyRiskLimit, maxTradesPerDay) +
+                    "— PSYCHOLOGIE —" + Coach.psychology(list) +
+                    "— OBJECTIF —" + Coach.objective(p, currentBalance(), targetAmount) +
+                    Assistant.report(list, dailyRiskLimit).flatMap { (title, lines) ->
+                        listOf("— ${title.uppercase(Locale.FRENCH)} —") + lines
+                    } +
+                    "— CHAQUE TRADE —" +
+                    list.asReversed().take(100).map { Coach.review(it).joinToString("\n") }
             "CORRIGE MON DERNIER TRADE" -> Coach.lastTrade(list)
             "MONEY MANAGEMENT" -> Coach.moneyManagement(list, p, currentBalance(), dailyRiskLimit, maxTradesPerDay)
             "PSYCHOLOGIE" -> Coach.psychology(list)
@@ -915,7 +933,7 @@ class MainActivity : Activity() {
         val more = card()
         cardTitle(more, "POSER UNE QUESTION LIBRE", 13f)
         cardText(more, "Envoie ton bilan à une application d'IA installée sur ton téléphone. " +
-            "Ton capital, tes chiffres, tes 30 derniers trades et tes notes lui seront transmis : " +
+            "Ton capital, tes chiffres, tes trades (200 au plus), tes dépôts et tes notes lui seront transmis : " +
             "relis avant d'envoyer.")
         val question = input(more, "TA QUESTION", "")
         makeButton(more, "ENVOYER À UNE IA") {
@@ -1686,7 +1704,7 @@ class MainActivity : Activity() {
             trades.put(obj)
             saveTrades()
 
-            message("Trade enregistré", "Ton trade a été sauvegardé.")
+            message("Coach : trade enregistré", Coach.review(obj).joinToString("\n\n"))
 
             if (returnToCalendar) {
                 showDayDetails(dateText)

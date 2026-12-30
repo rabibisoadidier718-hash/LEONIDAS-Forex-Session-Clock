@@ -82,6 +82,11 @@ object Coach {
 
     fun lastTrade(trades: List<JSONObject>): List<String> {
         val t = trades.lastOrNull() ?: return listOf("Aucun trade à corriger pour le moment.")
+        return review(t)
+    }
+
+    /** Correction d'un trade à partir de tout ce qui a été saisi. */
+    fun review(t: JSONObject): List<String> {
         val good = mutableListOf<String>()
         val bad = mutableListOf<String>()
         val entry = t.optDouble("entry", 0.0)
@@ -102,7 +107,7 @@ object Coach {
             bad.add("Erreur notée : ${t.optString("error")}. Écris la règle qui l'empêchera.")
         }
         if (t.optString("notes").isBlank()) bad.add("Aucune note : écris pourquoi tu es entré.")
-        return listOf("Dernier trade : ${t.optString("asset")} ${t.optString("direction")}, résultat ${f(pnl(t))}.") +
+        return listOf("${t.optString("date")} ${t.optString("asset")} ${t.optString("direction")}, résultat ${f(pnl(t))}.") +
             good.map { "✓ $it" } + bad.map { "✗ $it" }
     }
 }
