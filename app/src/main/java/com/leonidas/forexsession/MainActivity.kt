@@ -178,6 +178,122 @@ class MainActivity : Activity() {
         buildApplication()
         showHome()
         if (Pin.isSet(prefs)) showLock()
+        if (savedInstanceState == null &&
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) receiveShared(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveShared(intent)
+    }
+
+    // ---------------------------------------------------------
+    // BACKTEST (reçu de Backtest FX)
+    // ---------------------------------------------------------
+
+    private var pendingShare: String? = null
+
+    private fun receiveShared(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_SEND) return
+        pendingShare = incoming.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        incoming.removeExtra(Intent.EXTRA_TEXT)
+        if (!locked) importShared()
+    }
+
+    private fun importShared() {
+        val text = pendingShare ?: return
+        pendingShare = null
+        if (!Backtest.isBacktest(text)) {
+            message("Partage non reconnu", "Seuls les trades envoyés par Backtest FX sont acceptés.")
+            return
+        }
+        val list = try {
+            Backtest.parse(text)
+        } catch (e: IllegalArgumentException) {
+            message("Import refusé", e.message ?: "Données invalides.")
+            return
+        }
+        val preview = list.takeLast(8).joinToString("\n") {
+            "${it.optString("asset")} ${it.optString("direction")} · ${Backtest.date(it, "dd/MM/yyyy HH:mm")}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("${list.size} trade(s) de backtest")
+            .setMessage(preview)
+            .setNegativeButton("ANNULER", null)
+            .setPositiveButton("AJOUTER") { _, _ ->
+                val store = backtests()
+                val added = Backtest.merge(store, list)
+                saveBacktests(store)
+                showBacktest()
+                message("Journal mis à jour", "$added ajouté(s), ${list.size - added} actualisé(s).")
+            }
+            .show()
+    }
+
+    private fun backtests(): JSONArray = try {
+        JSONArray(prefs.getString("backtests", "[]") ?: "[]")
+    } catch (_: Exception) {
+        JSONArray()
+    }
+
+    private fun saveBacktests(list: JSONArray) {
+        prefs.edit().putString("backtests", list.toString()).apply()
+    }
+
+    private fun showBacktest() {
+        refresh("Backtest")
+        val store = backtests()
+        val list = (0 until store.length()).mapNotNull { store.optJSONObject(it) }
+            .sortedByDescending { it.optLong("opened") }
+
+        val c = card()
+        cardTitle(c, "ANALYSE DU BACKTEST", 15f)
+        cardText(c, "Trades simulés : ils ne changent ni ton capital ni tes statistiques réelles.")
+        if (list.isEmpty()) {
+            cardText(c, "Aucun trade reçu. Dans Backtest FX, touche « Journal ».")
+            return
+        }
+        line(c, "Résultat", Backtest.summary(list))
+        line(c, "Profit factor (en R)", Backtest.profitFactorR(list))
+        line(c, "Positions encore ouvertes", list.count { !Backtest.closed(it) }.toString())
+
+        fun group(title: String, key: (JSONObject) -> String) {
+            val g = card()
+            cardTitle(g, title, 14f)
+            list.filter { Backtest.closed(it) }.groupBy(key).forEach { (name, items) ->
+                cardText(g, "$name : ${Backtest.summary(items)}", 12f, white)
+            }
+        }
+        group("PAR PAIRE") { it.optString("asset") }
+        group("PAR SESSION") { it.optString("session") }
+        group("PAR JOUR") { Backtest.date(it, "EEEE") }
+        group("PAR MOIS") { Backtest.date(it, "MMMM yyyy") }
+
+        list.take(50).forEach { t ->
+            val item = card()
+            cardTitle(item, "${t.optString("asset")} · ${t.optString("direction")} · ${t.optString("tf")}", 14f)
+            line(item, "Date (Madagascar)", Backtest.date(t, "dd/MM/yyyy HH:mm"))
+            line(item, "Session", t.optString("session"))
+            line(item, "Entrée", t.optDouble("entry").toString())
+            line(item, "Stop Loss", if (t.optDouble("stop", 0.0) > 0) t.optDouble("stop").toString() else "—")
+            line(item, "Take Profit", if (t.optDouble("target", 0.0) > 0) t.optDouble("target").toString() else "—")
+            if (Backtest.closed(t)) {
+                val r = Backtest.r(t)
+                line(item, "Sortie", t.optDouble("exit").toString())
+                line(item, "Résultat", if (r != null) String.format(Locale.US, "%+.2f R", r)
+                    else if (Backtest.move(t) > 0) "Gain" else "Perte", if (Backtest.move(t) > 0) green else red)
+            } else {
+                line(item, "Statut", "Ouvert")
+            }
+            if (t.optString("analysis").isNotBlank()) cardText(item, t.optString("analysis"))
+            makeButton(item, "SUPPRIMER") {
+                val rest = JSONArray()
+                list.filter { it.optString("id") != t.optString("id") }.forEach { rest.put(it) }
+                saveBacktests(rest)
+                showBacktest()
+            }
+        }
+        if (list.size > 50) addText("Les 50 plus récents sont affichés ; l'analyse porte sur tous.", 12f, muted)
     }
 
     override fun onStop() {
@@ -217,6 +333,7 @@ class MainActivity : Activity() {
                 failedPins = 0
                 locked = false
                 setContentView(root)
+                importShared()
             } else {
                 field.setText("")
                 if (++failedPins >= 5) {
@@ -1998,6 +2115,7 @@ class MainActivity : Activity() {
 
         makeButton(c, "CALCULATEUR DE RISQUE") { showRiskCalculator() }
         makeButton(c, "CALCULATEUR DE LOTS") { showLotCalculator() }
+        makeButton(c, "BACKTEST (TRADES REÇUS)") { showBacktest() }
         makeButton(c, "ANALYSES NOBODY") { showNobody() }
         makeButton(c, "ASSISTANT DE TRADING") { showAssistant() }
         makeButton(c, "COACH IA") { showCoach() }
@@ -2450,6 +2568,7 @@ class MainActivity : Activity() {
                     .put("app", "leonidas")
                     .put("trades", trades)
                     .put("analyses", analyses)
+                    .put("backtests", backtests())
                     .put("movements", movements())
                     .put("settings", JSONObject()
                         .put("first_name", firstName)
@@ -2524,6 +2643,10 @@ class MainActivity : Activity() {
             if (movementIds.add(movement.optLong("id"))) current.put(movement)
         }
         prefs.edit().putString("movements", current.toString()).apply()
+        val tests = backup.optJSONArray("backtests") ?: JSONArray()
+        val merged = backtests()
+        Backtest.merge(merged, (0 until tests.length()).mapNotNull { tests.optJSONObject(it) })
+        saveBacktests(merged)
         saveTrades()
         saveAnalyses()
         showHome()
