@@ -222,6 +222,7 @@ class MainActivity : Activity() {
             .setNegativeButton("ANNULER", null)
             .setPositiveButton("AJOUTER") { _, _ ->
                 val store = backtests()
+                list.forEach { saveShot(it) }
                 val added = Backtest.merge(store, list)
                 saveBacktests(store)
                 showBacktest()
@@ -234,6 +235,40 @@ class MainActivity : Activity() {
         JSONArray(prefs.getString("backtests", "[]") ?: "[]")
     } catch (_: Exception) {
         JSONArray()
+    }
+
+    private fun shotFile(id: String) =
+        File(File(filesDir, "backtest_img"), id.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".jpg")
+
+    /** Enregistre la capture dans un fichier et la retire du trade. */
+    private fun saveShot(t: JSONObject) {
+        val data = t.optString("image")
+        t.remove("image")
+        if (data.isBlank()) return
+        try {
+            val file = shotFile(t.optString("id"))
+            file.parentFile?.mkdirs()
+            file.writeBytes(Base64.decode(data, Base64.DEFAULT))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun addShot(parent: LinearLayout, id: String) {
+        val file = shotFile(id)
+        if (!file.exists()) return
+        val bitmap = BitmapFactory.decodeFile(file.path) ?: return
+        fun view() = ImageView(this).apply {
+            setImageBitmap(bitmap)
+            adjustViewBounds = true
+        }
+        val small = view().apply {
+            maxHeight = dp(260)
+            setOnClickListener {
+                val scroll = ScrollView(this@MainActivity).apply { addView(view()) }
+                AlertDialog.Builder(this@MainActivity).setView(scroll).setPositiveButton("FERMER", null).show()
+            }
+        }
+        parent.addView(small, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun saveBacktests(list: JSONArray) {
@@ -285,8 +320,11 @@ class MainActivity : Activity() {
             } else {
                 line(item, "Statut", "Ouvert")
             }
+            if (t.optDouble("rr", 0.0) > 0) line(item, "RR prévu", "1:" + t.optDouble("rr"))
+            addShot(item, t.optString("id"))
             if (t.optString("analysis").isNotBlank()) cardText(item, t.optString("analysis"))
             makeButton(item, "SUPPRIMER") {
+                shotFile(t.optString("id")).delete()
                 val rest = JSONArray()
                 list.filter { it.optString("id") != t.optString("id") }.forEach { rest.put(it) }
                 saveBacktests(rest)
