@@ -1031,6 +1031,7 @@ class MainActivity : Activity() {
     }
 
     private var period = "TOUT"
+    private var source = ""
 
     private fun coachJournal(): String {
         val p = perf("")
@@ -1313,6 +1314,28 @@ class MainActivity : Activity() {
         makeButton(content, "🤖 COACH IA") { showCoach() }
         makeButton(content, "DÉPÔT / RETRAIT") { showDeposits() }
         makeButton(content, "COMPRENDRE LES TERMES") { showGlossary() }
+        val stored = backtests()
+        val received = (0 until stored.length()).mapNotNull { stored.optJSONObject(it) }
+        val closedTests = received.filter { Backtest.closed(it) }
+        // Sans trade réel, on montre directement le backtest.
+        if (source.isEmpty()) source = if (orderedTrades().isEmpty() && closedTests.isNotEmpty()) "BACKTEST" else "RÉEL"
+
+        val origin = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("RÉEL", "BACKTEST", "ENSEMBLE").forEach { name ->
+            val b = Button(this).apply {
+                text = name
+                textSize = 12f
+                setTextColor(if (name == source) Color.WHITE else white)
+                setBackgroundColor(if (name == source) gold else panelLight)
+                setOnClickListener {
+                    source = name
+                    showHome()
+                }
+            }
+            origin.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        content.addView(origin, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
         val selector = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("7 J", "30 J", "MOIS", "TOUT").forEach { name ->
             val b = Button(this).apply {
@@ -1327,10 +1350,34 @@ class MainActivity : Activity() {
             }
             selector.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
         }
-        content.addView(selector, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        // Les dates d'un backtest sont anciennes : le filtre de période ne vaut que pour le réel.
+        if (source == "RÉEL") {
+            content.addView(selector, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
 
-        val p = perf()
-        if (capital() <= 0) {
+        val tests = closedTests.filter { !Backtest.isCross(it) }.map { Backtest.toJournal(it) }
+        val testCapital = closedTests.maxByOrNull { it.optLong("opened") }?.optDouble("capital", 0.0) ?: 0.0
+        val list = when (source) {
+            "BACKTEST" -> tests
+            "ENSEMBLE" -> orderedTrades() + tests
+            else -> orderedTrades()
+        }.sortedWith(compareBy<JSONObject> { it.optString("date") }
+            .thenBy { it.optString("time") }
+            .thenBy { it.optLong("created") })
+        val startCapital = if (source == "BACKTEST") testCapital else capital()
+        val p = Perf(list, startCapital, if (source == "RÉEL") periodStart() else "")
+
+        if (source != "RÉEL") {
+            cardText(card(), "Backtest reçus : ${received.size}, dont ${closedTests.size} fermé(s). " +
+                "Seuls les trades fermés sont comptés. " +
+                (if (closedTests.isEmpty()) "Dans Backtest FX : ferme la position, touche « Journal », puis « AJOUTER » ici. " else "") +
+                (if (closedTests.size > tests.size) "${closedTests.size - tests.size} trade(s) sur paires sans USD non comptés dans les montants. " else "") +
+                (if (source == "ENSEMBLE") "Attention : les montants mélangent réel et simulé." else "Montants simulés."), 12f, cyan)
+        }
+        if (source == "RÉEL" && closedTests.isNotEmpty() && p.count == 0) {
+            addText("Aucun trade réel ici. Tes backtests sont sous le bouton BACKTEST.", 12f, orange)
+        }
+        if (source == "RÉEL" && capital() <= 0) {
             addText("Saisis ton capital initial (Menu, Paramètres) pour le drawdown en %.", 12f, orange)
         }
         if (p.count in 1..29) addText("Échantillon insuffisant : ${p.count} trade(s) sur 30.", 11f, orange)
@@ -1344,7 +1391,8 @@ class MainActivity : Activity() {
         kpiRow(Triple("RR RÉALISÉ", number(p.realisedRr, "1 : %.2f"), cyan),
             Triple("RR PRÉVU", number(p.plannedRr, "1 : %.2f"), cyan))
         kpiRow(Triple("R MOYEN", number(p.averageR, "%+.2f R"), tone(p.averageR)),
-            Triple("SOLDE", money(p.equity.last()), gold))
+            Triple(if (source == "RÉEL") "SOLDE" else "SOLDE SIMULÉ",
+                if (source == "BACKTEST" && testCapital <= 0) "—" else money(p.equity.last()), gold))
         kpiRow(Triple("DRAWDOWN MAX", "${money(p.maxDrawdown)}\n${number(p.maxDrawdownPercent, "%.2f %%")}", red),
             Triple("DRAWDOWN ACTUEL", money(p.currentDrawdown), if (p.currentDrawdown > 0) orange else white))
 
@@ -1372,7 +1420,7 @@ class MainActivity : Activity() {
         line(more, "Série de gains la plus longue", p.bestWinStreak.toString(), green)
         line(more, "Série de pertes la plus longue", p.bestLossStreak.toString(), red)
         val progress = if (targetAmount > 0) (totalPnl() / targetAmount * 100).coerceIn(0.0, 100.0) else 0.0
-        line(more, "Objectif ${money(targetAmount)}", "%.4f %%".format(progress), gold)
+        if (source == "RÉEL") line(more, "Objectif ${money(targetAmount)}", "%.4f %%".format(progress), gold)
     }
 
     private fun clockTime(zone: String): String {

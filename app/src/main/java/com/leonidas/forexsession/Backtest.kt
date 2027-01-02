@@ -58,6 +58,26 @@ object Backtest {
         return move(t) / risk
     }
 
+    /** Paire sans dollar (ex. EUR/JPY) : son montant n'est pas en USD, il ne peut pas être additionné. */
+    fun isCross(t: JSONObject) = t.optString("asset").let { it.contains("/") && !it.contains("USD") }
+
+    /** Trade de backtest fermé, au format du journal, pour les statistiques du tableau de bord. */
+    fun toJournal(t: JSONObject): JSONObject {
+        val money = t.optDouble("money", 0.0)
+        val r = r(t)
+        return JSONObject()
+            .put("date", date(t, "yyyy-MM-dd"))
+            .put("time", date(t, "HH:mm"))
+            .put("created", t.optLong("opened"))
+            .put("asset", t.optString("asset"))
+            .put("direction", t.optString("direction"))
+            .put("entry", t.optDouble("entry", 0.0))
+            .put("stop", t.optDouble("stop", 0.0))
+            .put("target", t.optDouble("target", 0.0))
+            .put("pnl", money)
+            .put("riskMoney", if (r != null && r != 0.0) kotlin.math.abs(money / r) else 0.0)
+    }
+
     fun summary(list: List<JSONObject>): String {
         val done = list.filter { closed(it) }
         if (done.isEmpty()) return "aucun trade fermé"
