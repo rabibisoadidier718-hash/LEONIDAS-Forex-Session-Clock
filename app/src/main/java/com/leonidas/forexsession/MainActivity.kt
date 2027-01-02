@@ -275,6 +275,19 @@ class MainActivity : Activity() {
         prefs.edit().putString("backtests", list.toString()).apply()
     }
 
+    private fun combinedReport(): List<Pair<String, List<String>>> {
+        val store = backtests()
+        return Combined.report(orderedTrades(), (0 until store.length()).mapNotNull { store.optJSONObject(it) })
+    }
+
+    private fun showCombined() {
+        combinedReport().forEach { (title, lines) ->
+            val section = card()
+            cardTitle(section, "ANALYSE COMMUNE · ${title.uppercase(Locale.FRENCH)}", 14f)
+            lines.forEach { cardText(section, it, 12f, white) }
+        }
+    }
+
     private fun showBacktest() {
         refresh("Backtest")
         val store = backtests()
@@ -283,7 +296,7 @@ class MainActivity : Activity() {
 
         val c = card()
         cardTitle(c, "ANALYSE DU BACKTEST", 15f)
-        cardText(c, "Trades simulés : ils ne changent ni ton capital ni tes statistiques réelles.")
+        cardText(c, "Trades simulés : ils sont analysés avec ton journal, sans changer ton capital ni ton P&L réel.")
         if (list.isEmpty()) {
             cardText(c, "Aucun trade reçu. Dans Backtest FX, touche « Journal ».")
             return
@@ -303,6 +316,7 @@ class MainActivity : Activity() {
         group("PAR SESSION") { it.optString("session") }
         group("PAR JOUR") { Backtest.date(it, "EEEE") }
         group("PAR MOIS") { Backtest.date(it, "MMMM yyyy") }
+        showCombined()
 
         list.take(50).forEach { t ->
             val item = card()
@@ -1039,6 +1053,9 @@ class MainActivity : Activity() {
         val fields = listOf("date", "time", "asset", "direction", "entry", "stop", "target", "exit", "lot",
             "risk", "riskMoney", "pnl", "mae", "mfe", "duration", "strategy", "session", "emotion",
             "emotionAfter", "plan", "error", "notes", "alignment")
+        combinedReport().forEach { (title, lines) ->
+            text.append("Réel + backtest (simulé), $title : ${lines.joinToString(" | ")}\n")
+        }
         // Limite de taille du partage Android : les 200 trades les plus récents.
         text.append("Trades (200 plus récents au plus) :\n")
         orderedTrades().takeLast(200).forEach { t ->
@@ -1070,6 +1087,9 @@ class MainActivity : Activity() {
                     "— OBJECTIF —" + Coach.objective(p, currentBalance(), targetAmount) +
                     Assistant.report(list, dailyRiskLimit).flatMap { (title, lines) ->
                         listOf("— ${title.uppercase(Locale.FRENCH)} —") + lines
+                    } +
+                    combinedReport().flatMap { (title, lines) ->
+                        listOf("— RÉEL + BACKTEST : ${title.uppercase(Locale.FRENCH)} —") + lines
                     } +
                     "— CHAQUE TRADE —" +
                     list.asReversed().take(100).map { Coach.review(it).joinToString("\n") }
@@ -2105,6 +2125,8 @@ class MainActivity : Activity() {
         line(c, "Drawdown maximum", "%.2f %%".format(maxDrawdown()), red)
         line(c, "MAE moyen", money(averageField("mae")))
         line(c, "MFE moyen", money(averageField("mfe")))
+
+        showCombined()
 
         val nobody = card()
         cardTitle(nobody, "IMPACT DES ANALYSES NOBODY", 15f)
